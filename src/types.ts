@@ -1,0 +1,279 @@
+export type ShootType =
+  | 'Film'
+  | 'Commercial'
+  | 'Music Video'
+  | 'Documentary'
+  | 'Short Film'
+  | 'Still Photography';
+
+export interface ProductionRequirements {
+  dayShoot: boolean;
+  nightShoot: boolean;
+  drone: boolean;
+  roadUsage: boolean;
+  publicSpace: boolean;
+  largeEquipment: boolean;
+  specialEffects: boolean;
+  stunts: boolean;
+  notes?: string;
+}
+
+export interface ProductionInput {
+  location: string;
+  shootDate: string; // YYYY-MM-DD
+  shootDurationDays: number;
+  crewSize: number;
+  shootType: ShootType;
+  requirements: ProductionRequirements;
+}
+
+export interface ParallelSearchResultItem {
+  query: string;
+  title: string;
+  url: string;
+  snippet: string;
+  source: string;
+}
+
+export interface LocationInfo {
+  raw_input: string;
+  formatted_name: string;
+  country: string;
+  state_province: string;
+  city: string;
+  local_authority: string;
+  jurisdictions: string[];
+  special_areas: string[];
+  protected_areas: string[];
+}
+
+export interface JurisdictionItem {
+  name: string;
+  level: 'City' | 'County' | 'State' | 'Federal' | 'Special District' | 'Park District';
+  authority: string;
+  website?: string;
+}
+
+export type PermitStatus = 'ON_TIME' | 'AT_RISK' | 'TOO_LATE' | 'NEEDS_CONFIRMATION';
+
+export interface PermitItem {
+  id: string;
+  name: string;
+  authority: string;
+  required: boolean;
+  processing_days: number | null;
+  required_documents: string[];
+  application_url?: string;
+  source_url: string;
+  evidence: string;
+  status?: PermitStatus;
+  recommended_submission_date?: string;
+  expected_completion_date?: string;
+  days_shortfall?: number;
+}
+
+export type RestrictionLevel = 'PERMITTED' | 'RESTRICTED' | 'PROHIBITED' | 'REQUIRES_PERMIT';
+
+export interface RegulationItem {
+  category: 'night_shooting' | 'drone' | 'road_closure' | 'noise' | 'public_space' | 'special_effects' | 'environmental';
+  title: string;
+  rule: string;
+  restriction_level: RestrictionLevel;
+  evidence: string;
+  source_url: string;
+}
+
+export interface InsuranceItem {
+  coverage_type: string;
+  minimum_amount: string;
+  additional_insured_entity: string;
+  notes: string;
+  source_url: string;
+}
+
+export interface TimelineEntry {
+  permit_id: string;
+  permit_name: string;
+  authority: string;
+  current_date: string;
+  shoot_date: string;
+  days_available: number;
+  processing_days: number | null;
+  recommended_submission_date: string;
+  expected_completion_date: string;
+  status: PermitStatus;
+  shortfall_days: number;
+}
+
+export interface RiskItem {
+  type: 'TIMELINE' | 'PERMIT' | 'REGULATORY' | 'INSURANCE' | 'JURISDICTION';
+  severity: 'HIGH' | 'MEDIUM' | 'LOW';
+  title: string;
+  description: string;
+  mitigation: string;
+}
+
+export interface PrimaryBlocker {
+  permit_name: string;
+  authority: string;
+  estimated_processing_days: number;
+  days_available: number;
+  shortfall_days: number;
+  reason: string;
+}
+
+export type FeasibilityStatus = 'FEASIBLE' | 'AT_RISK' | 'NOT_FEASIBLE';
+export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
+
+export interface FeasibilityResult {
+  feasibility_score: number; // 0-100
+  risk_level: RiskLevel;
+  status: FeasibilityStatus;
+  permit_risk_score: number;
+  timeline_risk_score: number;
+  regulation_risk_score: number;
+  insurance_risk_score: number;
+  summary: string;
+  primary_blocker?: PrimaryBlocker | null;
+}
+
+export interface AlternativeLocationItem {
+  id: string;
+  name: string;
+  distance: string;
+  feasibility_score: number;
+  risk_level: RiskLevel;
+  processing_days: number;
+  permit_count: number;
+  why_better: string;
+  key_differences: string[];
+  restrictions: string[];
+  source_url: string;
+  is_recommended?: boolean;
+}
+
+export type FeeCategory =
+  | 'APPLICATION'
+  | 'PERSONNEL'
+  | 'LOCATION_USAGE'
+  | 'PARKING_CLOSURE'
+  | 'SECURITY_DEPOSIT'
+  | 'SPECIAL_USE';
+
+export interface FeeItem {
+  id: string;
+  category: FeeCategory;
+  name: string;
+  description: string;
+  amount: number;
+  rateType: 'FLAT' | 'PER_DAY' | 'PER_HOUR' | 'REFUNDABLE';
+  quantity?: number;
+  required: boolean;
+  authority: string;
+}
+
+export interface FeeEstimate {
+  currency: string;
+  items: FeeItem[];
+  subtotal_fees: number;
+  refundable_deposits: number;
+  estimated_total_min: number;
+  estimated_total_max: number;
+  notes: string;
+  cost_saving_recommendations: string[];
+}
+
+export interface MapPointOfInterest {
+  id: string;
+  type: 'SHOOT_POINT' | 'BASECAMP_STAGING' | 'HOSPITAL' | 'ROAD_CLOSURE' | 'POLICE_POST';
+  name: string;
+  latitude: number;
+  longitude: number;
+  description: string;
+  details?: string;
+  distanceFromShoot?: string;
+}
+
+export interface AirspaceZone {
+  classification: string;
+  status: 'CLEAR' | 'ADVISORY' | 'RESTRICTED' | 'PROHIBITED';
+  ceilingFeet: number;
+  bufferRadiusMeters: number;
+  description: string;
+  notices: string[];
+  faaWaiverRequired: boolean;
+}
+
+export interface MappingData {
+  center: {
+    latitude: number;
+    longitude: number;
+  };
+  zoom: number;
+  formattedAddress: string;
+  jurisdictionZoneName: string;
+  airspace: AirspaceZone;
+  pointsOfInterest: MapPointOfInterest[];
+  nearestHospital: {
+    name: string;
+    distanceMiles: number;
+    driveTimeMinutes: number;
+    traumaLevel: string;
+    emergencyPhone: string;
+    address: string;
+  };
+}
+
+export interface GeneratedDocumentSection {
+  heading: string;
+  content: string;
+  items?: string[];
+}
+
+export interface GeneratedDocument {
+  id: string;
+  title: string;
+  documentType: 'APPLICATION' | 'COI_SPEC' | 'COMMUNITY_NOTICE' | 'SAFETY_PLAN';
+  summary: string;
+  generatedDate: string;
+  sections: GeneratedDocumentSection[];
+  rawText: string;
+}
+
+export interface DocumentChecklistItem {
+  id: string;
+  task: string;
+  agency: string;
+  dueDaysBeforeShoot: number;
+  completed: boolean;
+  mandatory: boolean;
+}
+
+export interface PermitDocumentPackage {
+  documents: GeneratedDocument[];
+  checklistItems: DocumentChecklistItem[];
+}
+
+export interface AnalysisResponse {
+  id: string;
+  timestamp: string;
+  input: ProductionInput;
+  location: LocationInfo;
+  jurisdictions: JurisdictionItem[];
+  permits: PermitItem[];
+  regulations: RegulationItem[];
+  insurance_requirements: InsuranceItem[];
+  timeline: TimelineEntry[];
+  risks: RiskItem[];
+  feasibility: FeasibilityResult;
+  alternatives: AlternativeLocationItem[];
+  sources: ParallelSearchResultItem[];
+  fee_estimate?: FeeEstimate;
+  mapping_data?: MappingData;
+  document_package?: PermitDocumentPackage;
+}
+
+export interface LiveStreamEvent {
+  type: 'step' | 'query_dispatched' | 'source_found' | 'warning' | 'complete' | 'error';
+  data: any;
+}
