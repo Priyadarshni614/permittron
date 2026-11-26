@@ -1,101 +1,214 @@
+import 'dotenv/config';
 import express from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { WebSocketServer } from 'ws';
+import { WebSocketServer, WebSocket } from 'ws';
 import { Modality, LiveServerMessage } from '@google/genai';
-import { analyzeRouter } from './server/routes/analyze.js';
-import { geminiFeaturesRouter } from './server/routes/geminiFeatures.js';
-import { getGeminiClient } from './server/services/gemini.js';
+import { createApiApp } from './server/app.js';
+import { getGeminiClient, LIVE_GEMINI_MODEL } from './server/services/gemini.js';
+import {
+  authenticateWsRequest,
+  TokenVerifier,
+  verifyFirebaseIdToken,
+} from './server/middleware/auth.js';
+import { logger } from './server/utils/logger.js';
 
-// Safe resolution for both dev (ESM/tsx) and bundled prod (CJS/esbuild)
-const currentFilename = typeof __filename !== 'undefined' ? __filename : (import.meta?.url ? fileURLToPath(import.meta.url) : process.cwd());
-const currentDirname = typeof __dirname !== 'undefined' ? __dirname : path.dirname(currentFilename);
+const MAX_WS_PAYLOAD_BYTES = 256 * 1024;
+const WS_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+const WS_MAX_SESSION_DURATION_MS = 15 * 60 * 1000;
+const WS_MAX_MESSAGES_PER_10S = 120;
 
-async function startServer() {
-  const app = express();
-  const PORT = 3000;
+interface LiveSessionHandle {
+  sendRealtimeInput: (input: { audio: { data: string; mimeType: string } }) => void;
+  close: () => void;
+}
 
-  // Support up to 50MB for audio uploads
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+export interface AttachLiveWebSocketOptions {
+  tokenVerifier?: TokenVerifier;
+  maxPayloadBytes?: number;
+}
 
-  // Mount API routes first
-  app.use('/api', analyzeRouter);
-  app.use('/api', geminiFeaturesRouter);
-
-  app.get('/api/health', (req, res) => {
-    res.json({
-      status: 'ok',
-      service: 'PERMITTRON Production Feasibility Engine',
-      timestamp: new Date().toISOString(),
-    });
+/**
+ * Attaches the authenticated, origin-validated WebSocket server at `/live`.
+ */
+export function attachLiveWebSocketServer(
+  server: http.Server,
+  options: AttachLiveWebSocketOptions = {}
+): WebSocketServer {
+  const tokenVerifier = options.tokenVerifier ?? verifyFirebaseIdToken;
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: options.maxPayloadBytes ?? MAX_WS_PAYLOAD_BYTES,
   });
 
-  // Create HTTP server to attach both Express and WebSocket
-  const server = http.createServer(app);
+  server.on('upgrade', (request, socket, head) => {
+    const host = request.headers.host || 'localhost';
+    let pathname = '';
+    try {
+      pathname = new URL(request.url || '/', `http://${host}`).pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
 
-  // WebSocket for Live API (gemini-3.1-flash-live-preview)
-  const wss = new WebSocketServer({ server, path: '/live' });
+    if (pathname !== '/live') {
+      // Allow Vite HMR or unrelated upgrades when not targeting /live
+      return;
+    }
 
-  wss.on('connection', async (clientWs) => {
-    console.log('🎙️ Live API client connected');
-    let session: any = null;
+    authenticateWsRequest(request, tokenVerifier)
+      .then((user) => {
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          wss.emit('connection', ws, request, user);
+        });
+      })
+      .catch((err) => {
+        logger.warn('Rejected unauthenticated WebSocket upgrade on /live', {
+          error: err instanceof Error ? err : new Error(String(err)),
+        });
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+      });
+  });
+
+  wss.on('connection', async (clientWs: WebSocket, _req: http.IncomingMessage, user?: { uid: string }) => {
+    logger.info('Live API client connected', { uid: user?.uid || 'unknown' });
+    let session: LiveSessionHandle | null = null;
+    let messageCountWindow = 0;
+    let windowStart = Date.now();
+    let idleTimer: NodeJS.Timeout | undefined;
+    let maxDurationTimer: NodeJS.Timeout | undefined;
+
+    const cleanup = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      if (maxDurationTimer) clearTimeout(maxDurationTimer);
+      try {
+        session?.close();
+      } catch {
+        // Ignore close errors
+      }
+      session = null;
+    };
+
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        if (clientWs.readyState === WebSocket.OPEN) {
+          clientWs.send(JSON.stringify({ error: 'Live voice session closed due to inactivity.' }));
+          clientWs.close(1000, 'Idle timeout');
+        }
+        cleanup();
+      }, WS_IDLE_TIMEOUT_MS);
+    };
+
+    resetIdleTimer();
+    maxDurationTimer = setTimeout(() => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify({ error: 'Maximum live voice session duration reached.' }));
+        clientWs.close(1000, 'Max duration reached');
+      }
+      cleanup();
+    }, WS_MAX_SESSION_DURATION_MS);
 
     try {
       const client = getGeminiClient();
-      session = await client.live.connect({
-        model: 'gemini-3.1-flash-live-preview',
+      session = (await client.live.connect({
+        model: LIVE_GEMINI_MODEL,
         config: {
           responseModalities: [Modality.AUDIO],
           speechConfig: {
             voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
           },
-          systemInstruction: 'You are PERMITTRON Live: an expert on-set film production location manager and municipal permitting officer assisting in real time. Provide concise, clear, real-time voice answers about filming permits, drone airspace rules, street closures, and safety protocols.',
+          systemInstruction:
+            'You are PERMITTRON Live: an expert on-set film production location manager and municipal permitting officer assisting in real time. Provide concise, clear voice answers about filming permits, FAA drone rules, street closures, and safety protocols.',
         },
         callbacks: {
           onmessage: (message: LiveServerMessage) => {
             const audio = message.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
-            if (audio && clientWs.readyState === clientWs.OPEN) {
+            if (audio && clientWs.readyState === WebSocket.OPEN) {
               clientWs.send(JSON.stringify({ audio }));
             }
-            if (message.serverContent?.interrupted && clientWs.readyState === clientWs.OPEN) {
+            if (message.serverContent?.interrupted && clientWs.readyState === WebSocket.OPEN) {
               clientWs.send(JSON.stringify({ interrupted: true }));
             }
           },
         },
-      });
+      })) as unknown as LiveSessionHandle;
 
       clientWs.on('message', (data) => {
+        resetIdleTimer();
+
+        const now = Date.now();
+        if (now - windowStart > 10_000) {
+          windowStart = now;
+          messageCountWindow = 0;
+        }
+        messageCountWindow += 1;
+        if (messageCountWindow > WS_MAX_MESSAGES_PER_10S) {
+          if (clientWs.readyState === WebSocket.OPEN) {
+            clientWs.send(JSON.stringify({ error: 'Voice message rate limit exceeded.' }));
+            clientWs.close(1008, 'Rate limit exceeded');
+          }
+          cleanup();
+          return;
+        }
+
         try {
-          const payload = JSON.parse(data.toString());
-          if (payload.audio && session) {
+          const payload = JSON.parse(data.toString()) as { audio?: unknown };
+          if (typeof payload.audio === 'string' && payload.audio.length > 0 && session) {
             session.sendRealtimeInput({
               audio: { data: payload.audio, mimeType: 'audio/pcm;rate=16000' },
             });
           }
         } catch (err) {
-          console.warn('Live API WS message error:', err);
+          logger.warn('Malformed Live API WebSocket message', {
+            error: err instanceof Error ? err : new Error(String(err)),
+          });
         }
       });
 
       clientWs.on('close', () => {
-        console.log('Live API client disconnected');
-        try {
-          if (session) session.close();
-        } catch (e) {}
+        logger.info('Live API client disconnected', { uid: user?.uid || 'unknown' });
+        cleanup();
       });
-    } catch (err: any) {
-      console.error('Failed to establish Gemini Live API session:', err);
-      if (clientWs.readyState === clientWs.OPEN) {
-        clientWs.send(JSON.stringify({ error: err?.message || 'Live session initialization failed' }));
-        clientWs.close();
+    } catch (err) {
+      logger.error('Failed to establish Gemini Live API session', {
+        error: err instanceof Error ? err : new Error(String(err)),
+      });
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(
+          JSON.stringify({
+            error: 'Live voice assistant session could not be initialized. Please try again.',
+          })
+        );
+        clientWs.close(1011, 'Live session unavailable');
       }
+      cleanup();
     }
   });
 
-  // Vite middleware setup
+  return wss;
+}
+
+// Safe resolution for both dev (ESM/tsx) and bundled prod (CJS/esbuild)
+const currentFilename =
+  typeof __filename !== 'undefined'
+    ? __filename
+    : import.meta?.url
+      ? fileURLToPath(import.meta.url)
+      : process.cwd();
+const currentDirname =
+  typeof __dirname !== 'undefined' ? __dirname : path.dirname(currentFilename);
+
+async function startServer() {
+  const app = createApiApp();
+  const PORT = Number(process.env.PORT) || 3000;
+
+  const server = http.createServer(app);
+  attachLiveWebSocketServer(server);
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -103,20 +216,24 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    // Express 4 wildcard
-    app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    const distPath = path.join(currentDirname, 'dist');
+    const resolvedDist = path.basename(currentDirname) === 'dist' ? currentDirname : distPath;
+    app.use(express.static(resolvedDist));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(resolvedDist, 'index.html'));
     });
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`🎬 PERMITTRON server running on http://0.0.0.0:${PORT}`);
+    logger.info(`PERMITTRON server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start PERMITTRON server:', err);
-  process.exit(1);
-});
+if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+  startServer().catch((err) => {
+    logger.error('Failed to start PERMITTRON server', {
+      error: err instanceof Error ? err : new Error(String(err)),
+    });
+    process.exit(1);
+  });
+}

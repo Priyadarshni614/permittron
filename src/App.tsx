@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Navbar } from './components/Navbar.js';
 import { HeroSection } from './components/HeroSection.js';
 import { AnalysisForm } from './components/AnalysisForm.js';
@@ -18,8 +18,16 @@ import { LiveVoiceView } from './components/LiveVoiceView.js';
 import { SavedProjectsDrawer } from './components/SavedProjectsDrawer.js';
 import { ProductionInput, AnalysisResponse } from './types.js';
 import { useAuth } from './context/AuthContext.js';
-import { SavedProjectRecord } from './lib/firebase.js';
-import { AlertCircle, Film, Sparkles, Globe2, Clapperboard, MessageSquare } from 'lucide-react';
+import { authorizedFetch, SavedProjectRecord } from './lib/firebase.js';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Sparkles,
+  Globe2,
+  Clapperboard,
+  MessageSquare,
+  LogIn,
+} from 'lucide-react';
 
 const STEP_INDEX_MAP: Record<string, number> = {
   detecting_jurisdictions: 0,
@@ -35,12 +43,23 @@ const STEP_INDEX_MAP: Record<string, number> = {
   completed: 8,
 };
 
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  if (typeof err === 'string' && err.trim()) {
+    return err;
+  }
+  return fallback;
+}
+
 export default function App() {
-  const { user, saveProject } = useAuth();
+  const { user, signIn, ensureSignedIn, saveCurrentProject } = useAuth();
   const [productionInput, setProductionInput] = useState<ProductionInput | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<AnalysisResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [requiresAuthError, setRequiresAuthError] = useState(false);
 
   // Active view: 'analysis' | 'maps' | 'chat' | 'voice'
   const [activeView, setActiveView] = useState<'analysis' | 'maps' | 'chat' | 'voice'>('analysis');
@@ -49,11 +68,21 @@ export default function App() {
   // Live stream state
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [activeQueries, setActiveQueries] = useState<string[]>([]);
-  const [discoveredSources, setDiscoveredSources] = useState<Array<{ title: string; url: string; source: string }>>([]);
+  const [discoveredSources, setDiscoveredSources] = useState<
+    Array<{ title: string; url: string; source: string }>
+  >([]);
   const [activeDetail, setActiveDetail] = useState<string>('');
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
 
   const formSectionRef = useRef<HTMLDivElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const scrollToForm = () => {
     formSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -61,17 +90,7 @@ export default function App() {
 
   const handleSaveCurrentProject = async () => {
     if (!analysisResult) return;
-    const projectRecord: SavedProjectRecord = {
-      id: analysisResult.id || `proj-${Date.now()}`,
-      userId: user?.uid || 'guest',
-      title: `${analysisResult.location.formatted_name || analysisResult.input.location} Shoot`,
-      location: analysisResult.location.formatted_name || analysisResult.input.location,
-      jurisdiction: analysisResult.jurisdictions?.[0]?.name || 'Municipal Film Bureau',
-      analysisData: analysisResult,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    await saveProject(projectRecord);
+    await saveCurrentProject(analysisResult);
   };
 
   const handleSelectSavedProject = (proj: SavedProjectRecord) => {
@@ -79,6 +98,7 @@ export default function App() {
       if (proj.analysisData.input) setProductionInput(proj.analysisData.input);
       setAnalysisResult(proj.analysisData);
       setActiveView('analysis');
+      setLiveAnnouncement(`Loaded saved project ${proj.title}`);
       setTimeout(() => {
         resultsRef.current?.scrollIntoView({ behavior: 'smooth' });
       }, 200);
@@ -93,40 +113,64 @@ export default function App() {
   };
 
   const runAnalysis = async (input: ProductionInput) => {
+    // Prevent duplicate concurrent requests by aborting any prior in-flight analysis
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setProductionInput(input);
-    setIsAnalyzing(true);
     setError(null);
+    setRequiresAuthError(false);
+
+    try {
+      await ensureSignedIn();
+    } catch {
+      setRequiresAuthError(true);
+      setError('Please sign in with Google to run live feasibility analysis.');
+      setLiveAnnouncement('Authentication required to run location analysis.');
+      return;
+    }
+
+    setIsAnalyzing(true);
     setAnalysisResult(null);
     setCurrentStepIndex(0);
     setActiveQueries([]);
     setDiscoveredSources([]);
     setActiveDetail('Initializing PERMITTRON agent pipeline...');
+    setLiveAnnouncement(`Starting feasibility analysis for ${input.location}`);
 
-    // Attempt streaming SSE first
     try {
-      const response = await fetch('/api/analyze/stream', {
+      const response = await authorizedFetch('/api/analyze/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
+        signal: controller.signal,
       });
 
       if (!response.ok || !response.body) {
-        throw new Error(`HTTP ${response.status}: Failed to establish live analysis stream.`);
+        if (response.status === 401) {
+          setRequiresAuthError(true);
+        }
+        const errBody = await response.json().catch(() => ({} as { error?: string }));
+        throw new Error(
+          errBody.error || `HTTP ${response.status}: Failed to establish live analysis stream.`
+        );
       }
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let streamCompleted = false;
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
 
         buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n\n');
-        buffer = lines.pop() || '';
+        const blocks = buffer.split('\n\n');
+        buffer = blocks.pop() || '';
 
-        for (const block of lines) {
+        for (const block of blocks) {
           if (!block.trim()) continue;
           const eventMatch = block.match(/event:\s*([^\n]+)/);
           const dataMatch = block.match(/data:\s*([^\n]+)/);
@@ -135,73 +179,146 @@ export default function App() {
             const eventType = eventMatch[1].trim();
             const dataStr = dataMatch[1].trim();
 
+            let parsed: Record<string, unknown>;
             try {
-              const data = JSON.parse(dataStr);
-
-              if (eventType === 'step') {
-                if (data.step && typeof STEP_INDEX_MAP[data.step] === 'number') {
-                  setCurrentStepIndex(STEP_INDEX_MAP[data.step]);
-                }
-                if (data.detail) {
-                  setActiveDetail(data.detail);
-                }
-              } else if (eventType === 'query_dispatched') {
-                setActiveQueries((prev) => [...prev, data.query]);
-              } else if (eventType === 'source_found') {
-                setDiscoveredSources((prev) => [...prev, data]);
-              } else if (eventType === 'complete') {
-                setAnalysisResult(data);
-                setIsAnalyzing(false);
-                setTimeout(() => {
-                  resultsRef.current?.scrollIntoView({ behavior: 'smooth' });
-                }, 300);
-              } else if (eventType === 'error') {
-                throw new Error(data.message || 'Stream reported analysis error');
-              }
+              parsed = JSON.parse(dataStr) as Record<string, unknown>;
             } catch (jsonErr) {
-              console.warn('Failed to parse SSE event data block:', jsonErr, block);
+              console.warn('Failed to parse SSE event data block:', jsonErr);
+              continue;
+            }
+
+            if (eventType === 'step') {
+              const step = typeof parsed.step === 'string' ? parsed.step : '';
+              if (step && typeof STEP_INDEX_MAP[step] === 'number') {
+                setCurrentStepIndex(STEP_INDEX_MAP[step]);
+              }
+              if (typeof parsed.detail === 'string') {
+                setActiveDetail(parsed.detail);
+              }
+            } else if (eventType === 'query_dispatched' && typeof parsed.query === 'string') {
+              const queryText = parsed.query;
+              setActiveQueries((prev) => [...prev, queryText]);
+            } else if (eventType === 'source_found') {
+              const src = parsed as { title?: string; url?: string; source?: string };
+              if (src.title && src.url) {
+                setDiscoveredSources((prev) => [
+                  ...prev,
+                  {
+                    title: src.title || 'Source',
+                    url: src.url || '',
+                    source: src.source || 'Source',
+                  },
+                ]);
+              }
+            } else if (eventType === 'complete') {
+              streamCompleted = true;
+              const resultData = parsed as unknown as AnalysisResponse;
+              setAnalysisResult(resultData);
+              setIsAnalyzing(false);
+              setLiveAnnouncement(
+                `Feasibility analysis complete: ${resultData.feasibility.feasibility_score}% (${resultData.feasibility.status})`
+              );
+              setTimeout(() => {
+                resultsRef.current?.scrollIntoView({ behavior: 'smooth' });
+              }, 300);
+            } else if (eventType === 'error') {
+              const msg =
+                typeof parsed.message === 'string'
+                  ? parsed.message
+                  : 'Stream reported analysis error';
+              throw new Error(msg);
             }
           }
         }
       }
-    } catch (streamErr: any) {
-      console.warn('SSE stream failed or completed with fallback, attempting standard JSON request:', streamErr);
 
-      // Fallback to standard POST /api/analyze
+      if (!streamCompleted && !controller.signal.aborted) {
+        throw new Error('Analysis stream closed before completion.');
+      }
+    } catch (streamErr: unknown) {
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      const streamMsg = getErrorMessage(streamErr, '');
+      if (streamMsg === 'AUTH_REQUIRED') {
+        setRequiresAuthError(true);
+        setError('Please sign in with Google to run live feasibility analysis.');
+        setIsAnalyzing(false);
+        return;
+      }
+
+      console.warn('SSE stream notice, attempting standard JSON request:', streamMsg);
+
       try {
-        const fallbackRes = await fetch('/api/analyze', {
+        const fallbackRes = await authorizedFetch('/api/analyze', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(input),
+          signal: controller.signal,
         });
 
         if (!fallbackRes.ok) {
-          const errData = await fallbackRes.json().catch(() => ({}));
+          if (fallbackRes.status === 401) {
+            setRequiresAuthError(true);
+          }
+          const errData = await fallbackRes.json().catch(() => ({} as { error?: string }));
           throw new Error(errData.error || `Server responded with status ${fallbackRes.status}`);
         }
 
-        const data: AnalysisResponse = await fallbackRes.json();
+        const data: AnalysisResponse = (await fallbackRes.json()) as AnalysisResponse;
         setAnalysisResult(data);
         setIsAnalyzing(false);
+        setLiveAnnouncement(
+          `Feasibility analysis complete: ${data.feasibility.feasibility_score}% (${data.feasibility.status})`
+        );
         setTimeout(() => {
           resultsRef.current?.scrollIntoView({ behavior: 'smooth' });
         }, 300);
-      } catch (fallbackErr: any) {
-        console.warn('Analysis fallback notice:', fallbackErr);
-        setError(fallbackErr.message || 'Failed to complete production feasibility analysis.');
+      } catch (fallbackErr: unknown) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        const msg = getErrorMessage(
+          fallbackErr,
+          'Failed to complete production feasibility analysis.'
+        );
+        if (msg === 'AUTH_REQUIRED') {
+          setRequiresAuthError(true);
+          setError('Please sign in with Google to run live feasibility analysis.');
+        } else {
+          setError(msg);
+        }
+        setLiveAnnouncement(`Analysis error: ${msg}`);
         setIsAnalyzing(false);
       }
     }
   };
 
   const handleReset = () => {
+    abortControllerRef.current?.abort();
+    setIsAnalyzing(false);
     setAnalysisResult(null);
     setError(null);
+    setRequiresAuthError(false);
     scrollToForm();
   };
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 selection:bg-amber-500 selection:text-zinc-950">
+      {/* Skip Link for Keyboard & Screen Reader Users */}
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-amber-500 focus:px-4 focus:py-2 focus:font-mono focus:text-xs focus:font-bold focus:text-zinc-950 focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
+      {/* Screen-Reader Live Region */}
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </div>
+
       {/* Navigation */}
       <Navbar
         onReset={handleReset}
@@ -219,7 +336,7 @@ export default function App() {
         onSelectProject={handleSelectSavedProject}
       />
 
-      <main className="relative pb-24">
+      <main id="main-content" tabIndex={-1} className="relative pb-24 focus:outline-none">
         {/* Maps Grounding View */}
         {activeView === 'maps' && (
           <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
@@ -251,12 +368,7 @@ export default function App() {
         {/* Primary Feasibility Analysis View */}
         {activeView === 'analysis' && (
           <>
-            {/* Hero Section */}
-            {!analysisResult && (
-              <HeroSection
-                onScrollToForm={scrollToForm}
-              />
-            )}
+            {!analysisResult && <HeroSection onScrollToForm={scrollToForm} />}
 
             {/* Input Form Section */}
             <div ref={formSectionRef} className="py-8">
@@ -270,18 +382,40 @@ export default function App() {
             {/* Error Alert */}
             {error && (
               <div className="mx-auto max-w-4xl px-4 py-4 sm:px-6 lg:px-8">
-                <div className="flex items-start gap-3 rounded-2xl border border-red-500/50 bg-red-950/40 p-4 text-red-200">
-                  <AlertCircle className="h-5 w-5 text-red-400 shrink-0 mt-0.5" />
-                  <div>
-                    <h4 className="font-mono text-sm font-bold text-red-300">Analysis Error</h4>
+                <div
+                  role="alert"
+                  className="flex items-start gap-3 rounded-2xl border border-red-500/50 bg-red-950/40 p-4 text-red-200"
+                >
+                  <AlertCircle className="h-5 w-5 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="flex-1">
+                    <h2 className="font-mono text-sm font-bold text-red-300">Analysis Notice</h2>
                     <p className="text-xs text-red-200/90 mt-1">{error}</p>
-                    <button
-                      type="button"
-                      onClick={() => setError(null)}
-                      className="mt-2 text-xs font-mono font-semibold underline hover:text-white"
-                    >
-                      Dismiss
-                    </button>
+                    <div className="mt-3 flex flex-wrap items-center gap-3">
+                      {(requiresAuthError || !user) && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await signIn();
+                            setRequiresAuthError(false);
+                            setError(null);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 font-mono text-xs font-bold text-zinc-950 hover:bg-amber-400"
+                        >
+                          <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Sign In with Google</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError(null);
+                          setRequiresAuthError(false);
+                        }}
+                        className="text-xs font-mono font-semibold underline hover:text-white"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -300,6 +434,33 @@ export default function App() {
             {/* Full Analysis Results Dashboard */}
             {analysisResult && (
               <div ref={resultsRef} className="space-y-12">
+                {/* Partial-Service Warning Banner */}
+                {analysisResult.warnings && analysisResult.warnings.length > 0 && (
+                  <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+                    <div
+                      role="status"
+                      className="rounded-2xl border border-amber-500/40 bg-amber-950/30 p-4 text-amber-200"
+                    >
+                      <div className="flex items-start gap-3">
+                        <AlertTriangle
+                          className="h-5 w-5 text-amber-400 shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                        <div>
+                          <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-amber-300">
+                            Verification &amp; Research Advisories
+                          </h2>
+                          <ul className="mt-1.5 list-disc pl-4 space-y-1 text-xs text-amber-200/90">
+                            {analysisResult.warnings.map((w, idx) => (
+                              <li key={idx}>{w}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* 1. Feasibility Score & Killer Alert */}
                 <FeasibilityDashboard
                   data={analysisResult}
@@ -311,73 +472,91 @@ export default function App() {
                   }}
                 />
 
-            {/* 2. Interactive GIS Logistics & Airspace Map */}
-            {analysisResult.mapping_data && (
-              <section id="gis-map-section" className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-                <InteractiveMapView
-                  mappingData={analysisResult.mapping_data}
-                  locationName={analysisResult.location.formatted_name || analysisResult.input.location}
-                  shootType={analysisResult.input.shootType}
-                  hasDrone={Boolean(analysisResult.input.requirements.drone)}
-                  hasRoadUsage={Boolean(analysisResult.input.requirements.roadUsage)}
-                />
-              </section>
-            )}
+                {/* 2. Interactive GIS Logistics & Airspace Map */}
+                {analysisResult.mapping_data && (
+                  <section
+                    id="gis-map-section"
+                    aria-label="Interactive GIS Logistics and Airspace Map"
+                    className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8"
+                  >
+                    <InteractiveMapView
+                      mappingData={analysisResult.mapping_data}
+                      locationName={
+                        analysisResult.location.formatted_name || analysisResult.input.location
+                      }
+                      shootType={analysisResult.input.shootType}
+                      hasDrone={Boolean(analysisResult.input.requirements.drone)}
+                      hasRoadUsage={Boolean(analysisResult.input.requirements.roadUsage)}
+                    />
+                  </section>
+                )}
 
-            {/* 3. Itemized Municipal Fee & Production Budget Estimator */}
-            {analysisResult.fee_estimate && (
-              <section id="fee-estimator-section" className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-                <FeeEstimatorView
-                  feeEstimate={analysisResult.fee_estimate}
-                  locationName={analysisResult.location.formatted_name || analysisResult.input.location}
-                  shootDurationDays={analysisResult.input.shootDurationDays}
-                  crewSize={analysisResult.input.crewSize}
-                />
-              </section>
-            )}
+                {/* 3. Itemized Municipal Fee & Production Budget Estimator */}
+                {analysisResult.fee_estimate && (
+                  <section
+                    id="fee-estimator-section"
+                    aria-label="Estimated Municipal Fee and Budget Calculator"
+                    className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8"
+                  >
+                    <FeeEstimatorView
+                      feeEstimate={analysisResult.fee_estimate}
+                      locationName={
+                        analysisResult.location.formatted_name || analysisResult.input.location
+                      }
+                      shootDurationDays={analysisResult.input.shootDurationDays}
+                      crewSize={analysisResult.input.crewSize}
+                    />
+                  </section>
+                )}
 
-            {/* 4. Official Permit Paperwork, COI Spec & Checklist Package */}
-            {analysisResult.document_package && (
-              <section id="permit-documents-section" className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-                <PermitDocumentsView
-                  documentPackage={analysisResult.document_package}
-                  locationName={analysisResult.location.formatted_name || analysisResult.input.location}
+                {/* 4. Official Permit Paperwork, COI Spec & Checklist Package */}
+                {analysisResult.document_package && (
+                  <section
+                    id="permit-documents-section"
+                    aria-label="Permit Application Drafts and Filing Checklist"
+                    className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8"
+                  >
+                    <PermitDocumentsView
+                      documentPackage={analysisResult.document_package}
+                      locationName={
+                        analysisResult.location.formatted_name || analysisResult.input.location
+                      }
+                      shootDate={analysisResult.input.shootDate}
+                    />
+                  </section>
+                )}
+
+                {/* 5. Official Permit Table & Modal */}
+                <PermitTable permits={analysisResult.permits} />
+
+                {/* 6. Deterministic Business-Day Gantt Lead-Time Timeline */}
+                <TimelineGantt
+                  timeline={analysisResult.timeline}
                   shootDate={analysisResult.input.shootDate}
                 />
-              </section>
+
+                {/* 7. Regulations & Insurance Matrix */}
+                <RegulationsAndInsurance
+                  regulations={analysisResult.regulations}
+                  insurance={analysisResult.insurance_requirements}
+                />
+
+                {/* 8. Recommended Alternative Locations & Head-to-Head Comparison */}
+                <AlternativeLocations
+                  alternatives={analysisResult.alternatives}
+                  originalData={analysisResult}
+                  onSelectAlternative={(altName) => {
+                    if (productionInput) {
+                      void runAnalysis({ ...productionInput, location: altName });
+                    }
+                  }}
+                />
+
+                {/* 9. Parallel Web Search Audit Trail & Sources */}
+                <SourceTransparency sources={analysisResult.sources} />
+              </div>
             )}
-
-            {/* 5. Official Permit Table & Modal */}
-            <PermitTable permits={analysisResult.permits} />
-
-            {/* 3. Deterministic Gantt Lead-Time Timeline */}
-            <TimelineGantt
-              timeline={analysisResult.timeline}
-              shootDate={analysisResult.input.shootDate}
-            />
-
-            {/* 4. Regulations & Insurance Matrix */}
-            <RegulationsAndInsurance
-              regulations={analysisResult.regulations}
-              insurance={analysisResult.insurance_requirements}
-            />
-
-            {/* 5. Recommended Alternative Locations & Head-to-Head Comparison */}
-            <AlternativeLocations
-              alternatives={analysisResult.alternatives}
-              originalData={analysisResult}
-              onSelectAlternative={(altName) => {
-                if (productionInput) {
-                  runAnalysis({ ...productionInput, location: altName });
-                }
-              }}
-            />
-
-            {/* 6. Parallel Web Search Audit Trail & Sources */}
-            <SourceTransparency sources={analysisResult.sources} />
-          </div>
-        )}
-        </>
+          </>
         )}
       </main>
 
@@ -386,11 +565,11 @@ export default function App() {
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col items-center justify-between gap-4 sm:flex-row">
             <div className="flex items-center gap-2">
-              <Clapperboard className="h-5 w-5 text-amber-400" />
+              <Clapperboard className="h-5 w-5 text-amber-400" aria-hidden="true" />
               <span className="font-mono text-sm font-bold tracking-wider text-zinc-200">
                 PERMITTRON
               </span>
-              <span className="text-zinc-600">•</span>
+              <span className="text-zinc-600" aria-hidden="true">•</span>
               <span className="text-xs text-zinc-400">
                 Autonomous Location Feasibility for Filmmakers
               </span>
@@ -398,18 +577,18 @@ export default function App() {
 
             <div className="flex items-center gap-4 text-xs text-zinc-400">
               <span className="flex items-center gap-1">
-                <Sparkles className="h-3.5 w-3.5 text-blue-400" />
-                Google Cloud AI Hackathon
+                <Sparkles className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+                Gemini 4 Hydrogen Engine
               </span>
-              <span className="text-zinc-700">|</span>
+              <span className="text-zinc-700" aria-hidden="true">|</span>
               <span className="flex items-center gap-1">
-                <Globe2 className="h-3.5 w-3.5 text-emerald-400" />
+                <Globe2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                 Parallel Web Search API
               </span>
             </div>
           </div>
-          <p className="mt-6 text-[11px] text-zinc-600">
-            PERMITTRON gathers municipal data using autonomous agents. Always confirm final applications directly with official film offices before dispatching crew.
+          <p className="mt-6 text-xs text-zinc-400">
+            PERMITTRON distinguishes verified municipal web sources from AI syntheses and modeled estimates. Always confirm final applications directly with official film offices before dispatching crew.
           </p>
         </div>
       </footer>
@@ -422,10 +601,10 @@ export default function App() {
             setActiveView('chat');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
+          aria-label="Open Gemini AI Permitting Chatbot"
           className="fixed bottom-6 right-6 z-40 flex items-center gap-2 rounded-full border border-purple-500/40 bg-purple-600 px-4 py-3 font-mono text-xs font-bold text-white shadow-xl shadow-purple-950/50 hover:bg-purple-500 hover:scale-105 transition-all"
-          title="Open Gemini Permitting Chatbot"
         >
-          <MessageSquare className="h-4 w-4" />
+          <MessageSquare className="h-4 w-4" aria-hidden="true" />
           <span>Ask Gemini AI</span>
         </button>
       )}

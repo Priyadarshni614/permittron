@@ -1,19 +1,20 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Mic, Square, Loader2, Volume2, AlertCircle } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.js';
+import { authorizedFetch } from '../lib/firebase.js';
 
 interface AudioTranscriberProps {
   onTranscribed: (text: string) => void;
   buttonLabel?: string;
   className?: string;
-  size?: 'sm' | 'md' | 'lg';
 }
 
 export const AudioTranscriber: React.FC<AudioTranscriberProps> = ({
   onTranscribed,
   buttonLabel = 'Voice Input',
   className = '',
-  size = 'md',
 }) => {
+  const { ensureSignedIn } = useAuth();
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -21,10 +22,25 @@ export const AudioTranscriber: React.FC<AudioTranscriberProps> = ({
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
-  const timerRef = useRef<any>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+      }
+    };
+  }, []);
 
   const startRecording = async () => {
     setTranscribeError(null);
+    try {
+      await ensureSignedIn();
+    } catch {
+      setTranscribeError('Please sign in with Google to use voice transcription.');
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       audioChunksRef.current = [];
@@ -44,9 +60,11 @@ export const AudioTranscriber: React.FC<AudioTranscriberProps> = ({
       };
 
       recorder.onstop = async () => {
-        // Stop audio tracks
         stream.getTracks().forEach((track) => track.stop());
-        clearInterval(timerRef.current);
+        if (timerRef.current) {
+          clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
 
         const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
         await handleTranscribe(audioBlob, mimeType);
@@ -59,10 +77,10 @@ export const AudioTranscriber: React.FC<AudioTranscriberProps> = ({
       timerRef.current = setInterval(() => {
         setRecordingSeconds((prev) => prev + 1);
       }, 1000);
-    } catch (err: any) {
-      console.warn('Mic access notice:', err);
+    } catch (err: unknown) {
+      const errName = err instanceof Error ? err.name : '';
       setTranscribeError(
-        err?.name === 'NotAllowedError'
+        errName === 'NotAllowedError'
           ? 'Microphone permission denied. Please allow microphone access.'
           : 'Could not access microphone.'
       );
@@ -82,8 +100,8 @@ export const AudioTranscriber: React.FC<AudioTranscriberProps> = ({
       const reader = new FileReader();
       const base64Promise = new Promise<string>((resolve, reject) => {
         reader.onloadend = () => {
-          const res = reader.result as string;
-          const base64 = res.split(',')[1];
+          const res = typeof reader.result === 'string' ? reader.result : '';
+          const base64 = res.split(',')[1] || '';
           resolve(base64);
         };
         reader.onerror = reject;
@@ -91,30 +109,34 @@ export const AudioTranscriber: React.FC<AudioTranscriberProps> = ({
       reader.readAsDataURL(audioBlob);
 
       const base64Audio = await base64Promise;
+      const baseMime = mimeType.split(';')[0].trim() || 'audio/webm';
 
-      const response = await fetch('/api/transcribe', {
+      const response = await authorizedFetch('/api/transcribe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           audioData: base64Audio,
-          mimeType,
+          mimeType: baseMime,
         }),
       });
 
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || `HTTP ${response.status}: Transcription failed`);
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as { transcript?: string };
       if (data.transcript) {
         onTranscribed(data.transcript);
       } else {
         setTranscribeError('No spoken words detected in audio memo.');
       }
-    } catch (err: any) {
-      console.warn('Transcription notice:', err);
-      setTranscribeError(err?.message || 'Audio transcription failed. Please try again.');
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message !== 'AUTH_REQUIRED'
+          ? err.message
+          : 'Audio transcription failed. Please try again.';
+      setTranscribeError(msg);
     } finally {
       setIsTranscribing(false);
       setRecordingSeconds(0);
@@ -133,15 +155,15 @@ export const AudioTranscriber: React.FC<AudioTranscriberProps> = ({
         <button
           type="button"
           onClick={stopRecording}
+          aria-label="Stop recording and transcribe voice memo"
           className="flex items-center gap-2 rounded-xl bg-red-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-red-950/50 hover:bg-red-500 transition-all animate-pulse"
-          title="Click to stop and transcribe"
         >
-          <Square className="h-3.5 w-3.5 fill-current" />
+          <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
           <span>Stop ({formatTime(recordingSeconds)})</span>
         </button>
         <span className="flex items-center gap-1 font-mono text-[11px] text-red-400">
-          <Volume2 className="h-3 w-3 animate-ping" />
-          gemini-3.5-transcribe
+          <Volume2 className="h-3 w-3 animate-ping" aria-hidden="true" />
+          <span>gemini-3.5-transcribe</span>
         </span>
       </div>
     );
@@ -149,8 +171,11 @@ export const AudioTranscriber: React.FC<AudioTranscriberProps> = ({
 
   if (isTranscribing) {
     return (
-      <div className={`flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-300 font-mono ${className}`}>
-        <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+      <div
+        role="status"
+        className={`flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-300 font-mono ${className}`}
+      >
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" aria-hidden="true" />
         <span>Transcribing audio...</span>
       </div>
     );
@@ -160,22 +185,27 @@ export const AudioTranscriber: React.FC<AudioTranscriberProps> = ({
     <div className="relative inline-flex items-center">
       <button
         type="button"
-        onClick={startRecording}
-        className={`flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-850 px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-amber-500/50 hover:bg-zinc-800 hover:text-white ${className}`}
+        onClick={() => void startRecording()}
+        aria-label="Record voice memo for transcription"
+        className={`flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-amber-500/50 hover:bg-zinc-800 hover:text-white ${className}`}
         title="Record voice note using gemini-3.5-transcribe"
       >
-        <Mic className="h-3.5 w-3.5 text-amber-400" />
+        <Mic className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
         <span>{buttonLabel}</span>
       </button>
 
       {transcribeError && (
-        <div className="absolute left-0 top-full z-20 mt-1 flex w-64 items-center gap-1.5 rounded-lg border border-red-500/40 bg-zinc-900 p-2 text-[11px] text-red-300 shadow-xl">
-          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />
+        <div
+          role="alert"
+          className="absolute left-0 bottom-full z-20 mb-2 flex w-64 items-center gap-1.5 rounded-lg border border-red-500/40 bg-zinc-900 p-2 text-[11px] text-red-300 shadow-xl"
+        >
+          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden="true" />
           <span className="flex-1">{transcribeError}</span>
           <button
             type="button"
+            aria-label="Dismiss transcription error"
             onClick={() => setTranscribeError(null)}
-            className="text-zinc-500 hover:text-white"
+            className="text-zinc-400 hover:text-white px-1"
           >
             ×
           </button>

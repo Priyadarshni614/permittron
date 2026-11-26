@@ -1,8 +1,5 @@
 import React, { useState } from 'react';
-import {
-  FeeEstimate,
-  FeeCategory,
-} from '../types';
+import { FeeEstimate, FeeCategory } from '../types.js';
 import {
   DollarSign,
   ShieldCheck,
@@ -16,6 +13,7 @@ import {
   Landmark,
   Sparkles,
 } from 'lucide-react';
+import { ProvenanceBadge } from './ProvenanceBadge.js';
 
 interface FeeEstimatorViewProps {
   feeEstimate: FeeEstimate;
@@ -78,7 +76,15 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
   };
 
   const handleExportCSV = () => {
-    const headers = ['Category', 'Fee Name', 'Authority', 'Rate Type', 'Amount (USD)', 'Required', 'Description'];
+    const headers = [
+      'Category',
+      'Fee Name',
+      'Authority',
+      'Rate Type',
+      'Amount (USD)',
+      'Required',
+      'Description',
+    ];
     const rows = feeEstimate.items.map((i) => [
       `"${i.category}"`,
       `"${i.name.replace(/"/g, '""')}"`,
@@ -94,29 +100,48 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `permittron_fees_${locationName.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.csv`);
+    link.setAttribute(
+      'download',
+      `permittron_fees_${locationName.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.csv`
+    );
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
     <div id="fee-estimator-module" className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-mono text-base font-bold text-white uppercase tracking-wide">
+            Estimated Municipal Fee &amp; Budget Breakdown
+          </h2>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            {feeEstimate.notes ||
+              'Modeled fee estimate based on crew size, duration, and municipal fee schedules. Confirm exact rates with the issuing film office.'}
+          </p>
+        </div>
+        <ProvenanceBadge status={feeEstimate.verification_status || 'ESTIMATE'} />
+      </div>
+
       {/* Top Metric Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         {/* Estimated Subtotal Fees */}
         <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 p-5 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-mono tracking-wider text-zinc-400">ESTIMATED GOVERNMENT FEES</span>
+            <span className="text-xs font-mono tracking-wider text-zinc-300">
+              ESTIMATED GOVERNMENT FEES
+            </span>
             <div className="rounded-lg bg-amber-500/10 p-2 text-amber-400">
-              <DollarSign className="h-4 w-4" />
+              <DollarSign className="h-4 w-4" aria-hidden="true" />
             </div>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
             <span className="font-mono text-3xl font-extrabold text-white">
               ${feeEstimate.subtotal_fees.toLocaleString()}
             </span>
-            <span className="text-xs text-zinc-400">USD</span>
+            <span className="text-xs text-zinc-400">{feeEstimate.currency || 'USD'}</span>
           </div>
           <p className="mt-1 text-xs text-zinc-400">
             For {shootDurationDays} shoot day(s) &amp; {crewSize} crew personnel
@@ -126,36 +151,40 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
         {/* Refundable Escrow Deposit */}
         <div className="rounded-xl border border-cyan-500/30 bg-cyan-950/20 p-5 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-mono tracking-wider text-cyan-300">REFUNDABLE SECURITY DEPOSIT</span>
+            <span className="text-xs font-mono tracking-wider text-cyan-300">
+              REFUNDABLE SECURITY DEPOSIT
+            </span>
             <div className="rounded-lg bg-cyan-500/10 p-2 text-cyan-400">
-              <ShieldCheck className="h-4 w-4" />
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
             </div>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
             <span className="font-mono text-3xl font-extrabold text-cyan-200">
               ${feeEstimate.refundable_deposits.toLocaleString()}
             </span>
-            <span className="text-xs text-cyan-400/80">ESCROW</span>
+            <span className="text-xs text-cyan-300/80">ESCROW</span>
           </div>
           <p className="mt-1 text-xs text-cyan-300/80">
-            100% returned post-wrap upon clean property restoration
+            Returned post-wrap upon clean property restoration
           </p>
         </div>
 
         {/* Budget Variance Range */}
         <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 p-5 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-mono tracking-wider text-zinc-400">ANTICIPATED RANGE</span>
+            <span className="text-xs font-mono tracking-wider text-zinc-300">
+              ANTICIPATED RANGE
+            </span>
             <div className="rounded-lg bg-blue-500/10 p-2 text-blue-400">
-              <TrendingDown className="h-4 w-4" />
+              <TrendingDown className="h-4 w-4" aria-hidden="true" />
             </div>
           </div>
           <div className="mt-3 flex items-baseline gap-1">
-            <span className="font-mono text-2xl font-bold text-zinc-200">
+            <span className="font-mono text-2xl font-bold text-zinc-100">
               ${feeEstimate.estimated_total_min.toLocaleString()}
             </span>
-            <span className="text-zinc-500 font-mono text-sm">–</span>
-            <span className="font-mono text-2xl font-bold text-zinc-200">
+            <span className="text-zinc-400 font-mono text-sm">–</span>
+            <span className="font-mono text-2xl font-bold text-zinc-100">
               ${feeEstimate.estimated_total_max.toLocaleString()}
             </span>
           </div>
@@ -168,9 +197,10 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
       {/* Action Header & Category Filters */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         {/* Category Chips */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter fee items by category">
           <button
             type="button"
+            aria-pressed={selectedCategory === 'ALL'}
             onClick={() => setSelectedCategory('ALL')}
             className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
               selectedCategory === 'ALL'
@@ -188,11 +218,12 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
               <button
                 key={catKey}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => setSelectedCategory(catKey)}
                 className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   isSelected
                     ? 'bg-zinc-100 text-zinc-950 font-bold'
-                    : 'border border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:text-zinc-200'
+                    : 'border border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:text-white'
                 }`}
               >
                 {config.label} ({count})
@@ -209,8 +240,8 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
             onClick={handleExportCSV}
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/90 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-700 hover:text-white"
           >
-            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
-            Export CSV
+            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+            <span>Export CSV</span>
           </button>
           <button
             id="btn-print-budget"
@@ -218,8 +249,8 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
             onClick={handlePrint}
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/90 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-700 hover:text-white"
           >
-            <Printer className="h-3.5 w-3.5 text-blue-400" />
-            Print Estimate
+            <Printer className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+            <span>Print Estimate</span>
           </button>
         </div>
       </div>
@@ -228,7 +259,10 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
       <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/60 shadow-inner">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-zinc-800 bg-zinc-950/80 text-xs font-mono text-zinc-400 uppercase">
+            <caption className="sr-only">
+              Itemized estimated filming permit and personnel fees
+            </caption>
+            <thead className="border-b border-zinc-800 bg-zinc-950/80 text-xs font-mono text-zinc-300 uppercase">
               <tr>
                 <th scope="col" className="px-5 py-3.5">Fee Category &amp; Description</th>
                 <th scope="col" className="px-4 py-3.5">Jurisdiction / Authority</th>
@@ -243,10 +277,10 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
                 const isRefundable = item.rateType === 'REFUNDABLE';
 
                 return (
-                  <tr key={item.id} className="transition-colors hover:bg-zinc-850/40">
+                  <tr key={item.id} className="transition-colors hover:bg-zinc-800/40">
                     <td className="px-5 py-4">
                       <div className="flex items-start gap-3">
-                        <div className={`mt-0.5 rounded-md border p-1.5 ${cat.color}`}>
+                        <div className={`mt-0.5 rounded-md border p-1.5 ${cat.color}`} aria-hidden="true">
                           <Icon className="h-4 w-4" />
                         </div>
                         <div>
@@ -265,8 +299,8 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
                     <td className="px-4 py-4 text-xs font-medium text-zinc-300">
                       {item.authority}
                     </td>
-                    <td className="px-4 py-4 text-xs font-mono text-zinc-400">
-                      <span className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-zinc-300">
+                    <td className="px-4 py-4 text-xs font-mono text-zinc-300">
+                      <span className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-zinc-200">
                         {item.rateType}
                       </span>
                     </td>
@@ -278,7 +312,7 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
                       >
                         ${item.amount.toLocaleString()}
                       </span>
-                      <span className="ml-1 text-[11px] text-zinc-500">USD</span>
+                      <span className="ml-1 text-[11px] text-zinc-400">USD</span>
                     </td>
                   </tr>
                 );
@@ -292,7 +326,7 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
       {feeEstimate.cost_saving_recommendations && feeEstimate.cost_saving_recommendations.length > 0 && (
         <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-5">
           <div className="flex items-center gap-2">
-            <TrendingDown className="h-4 w-4 text-amber-400" />
+            <TrendingDown className="h-4 w-4 text-amber-400" aria-hidden="true" />
             <h3 className="font-mono text-sm font-bold tracking-wide text-amber-300 uppercase">
               Location Manager Cost-Saving Strategies
             </h3>
@@ -303,7 +337,7 @@ export const FeeEstimatorView: React.FC<FeeEstimatorViewProps> = ({
                 key={idx}
                 className="flex items-start gap-2.5 rounded-lg border border-amber-500/10 bg-zinc-900/60 p-3 text-xs text-zinc-300"
               >
-                <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-amber-400" />
+                <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-amber-400" aria-hidden="true" />
                 <span>{rec}</span>
               </div>
             ))}

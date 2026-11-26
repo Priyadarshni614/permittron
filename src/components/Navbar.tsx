@@ -1,16 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Film,
   Clapperboard,
-  Sparkles,
-  Globe,
   FolderKanban,
   MessageSquare,
   Radio,
-  MapPin,
   LogIn,
   LogOut,
-  User as UserIcon,
   Compass,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.js';
@@ -34,6 +30,33 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   const { user, signIn, signOut, savedProjects } = useAuth();
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showUserMenu) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowUserMenu(false);
+      }
+    };
+
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(event.target as Node)
+      ) {
+        setShowUserMenu(false);
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [showUserMenu]);
 
   return (
     <header
@@ -41,17 +64,19 @@ export const Navbar: React.FC<NavbarProps> = ({
       className="sticky top-0 z-40 w-full border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur-md"
     >
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-        {/* Brand Logo */}
-        <div
+        {/* Brand Logo (Semantic Button) */}
+        <button
           id="brand-logo"
+          type="button"
           onClick={() => {
             onChangeView('analysis');
             onReset();
           }}
-          className="flex cursor-pointer items-center gap-3 transition-opacity hover:opacity-90"
+          aria-label="PERMITTRON Home — Return to feasibility form"
+          className="flex items-center gap-3 text-left transition-opacity hover:opacity-90 rounded-lg p-1"
         >
           <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-amber-500/40 bg-gradient-to-br from-amber-500/20 to-zinc-900 text-amber-400 shadow-sm shadow-amber-500/10">
-            <Clapperboard className="h-5 w-5" />
+            <Clapperboard className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
             <div className="flex items-center gap-2">
@@ -66,59 +91,75 @@ export const Navbar: React.FC<NavbarProps> = ({
               Know if your location is actually shootable.
             </p>
           </div>
-        </div>
+        </button>
 
         {/* Feature Navigation Switcher */}
-        <nav className="hidden lg:flex items-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-900/90 p-1">
+        <nav
+          aria-label="Primary navigation"
+          className="hidden lg:flex items-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-900/90 p-1"
+        >
           <button
             type="button"
             onClick={() => onChangeView('analysis')}
+            aria-current={activeView === 'analysis' ? 'page' : undefined}
             className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-mono font-medium transition-all ${
               activeView === 'analysis'
                 ? 'bg-amber-500 text-zinc-950 font-bold shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-200'
+                : 'text-zinc-300 hover:text-white'
             }`}
           >
-            <Film className="h-3.5 w-3.5" />
+            <Film className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Feasibility</span>
           </button>
 
           <button
             type="button"
             onClick={() => onChangeView('maps')}
+            aria-current={activeView === 'maps' ? 'page' : undefined}
             className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-mono font-medium transition-all ${
               activeView === 'maps'
                 ? 'bg-blue-600 text-white font-bold shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-200'
+                : 'text-zinc-300 hover:text-white'
             }`}
           >
-            <Compass className="h-3.5 w-3.5 text-blue-400" />
+            <Compass
+              className={`h-3.5 w-3.5 ${activeView === 'maps' ? 'text-white' : 'text-blue-400'}`}
+              aria-hidden="true"
+            />
             <span>Maps Grounding</span>
           </button>
 
           <button
             type="button"
             onClick={() => onChangeView('chat')}
+            aria-current={activeView === 'chat' ? 'page' : undefined}
             className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-mono font-medium transition-all ${
               activeView === 'chat'
                 ? 'bg-purple-600 text-white font-bold shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-200'
+                : 'text-zinc-300 hover:text-white'
             }`}
           >
-            <MessageSquare className="h-3.5 w-3.5 text-purple-400" />
+            <MessageSquare
+              className={`h-3.5 w-3.5 ${activeView === 'chat' ? 'text-white' : 'text-purple-400'}`}
+              aria-hidden="true"
+            />
             <span>Gemini Chat</span>
           </button>
 
           <button
             type="button"
             onClick={() => onChangeView('voice')}
+            aria-current={activeView === 'voice' ? 'page' : undefined}
             className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-mono font-medium transition-all ${
               activeView === 'voice'
                 ? 'bg-emerald-600 text-white font-bold shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-200'
+                : 'text-zinc-300 hover:text-white'
             }`}
           >
-            <Radio className="h-3.5 w-3.5 text-emerald-400" />
+            <Radio
+              className={`h-3.5 w-3.5 ${activeView === 'voice' ? 'text-white' : 'text-emerald-400'}`}
+              aria-hidden="true"
+            />
             <span>Live Voice</span>
           </button>
         </nav>
@@ -129,10 +170,10 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={onOpenProjects}
-            className="flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs font-mono text-zinc-300 hover:border-amber-500/40 hover:text-white transition-all"
-            title="Saved Firestore Projects"
+            aria-label={`Open saved projects drawer (${savedProjects.length} saved)`}
+            className="flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs font-mono text-zinc-200 hover:border-amber-500/40 hover:text-white transition-all"
           >
-            <FolderKanban className="h-3.5 w-3.5 text-amber-400" />
+            <FolderKanban className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
             <span className="hidden sm:inline">Projects</span>
             {user && savedProjects.length > 0 && (
               <span className="rounded-full bg-amber-500/20 text-amber-300 px-1.5 py-0.2 text-[10px] font-bold">
@@ -145,28 +186,34 @@ export const Navbar: React.FC<NavbarProps> = ({
           {!user ? (
             <button
               type="button"
-              onClick={() => signIn()}
-              className="flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-mono font-semibold text-amber-400 hover:bg-amber-500 hover:text-zinc-950 transition-all shadow-sm"
+              onClick={() => void signIn()}
+              className="flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-mono font-semibold text-amber-300 hover:bg-amber-500 hover:text-zinc-950 transition-all shadow-sm"
             >
-              <LogIn className="h-3.5 w-3.5" />
+              <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Google Sign-In</span>
             </button>
           ) : (
-            <div className="relative">
+            <div ref={menuContainerRef} className="relative">
               <button
                 type="button"
                 onClick={() => setShowUserMenu((prev) => !prev)}
-                className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/90 p-1.5 text-xs text-zinc-300 hover:border-zinc-700 transition-all"
+                aria-haspopup="menu"
+                aria-expanded={showUserMenu}
+                aria-label="Account menu"
+                className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/90 p-1.5 text-xs text-zinc-200 hover:border-zinc-700 transition-all"
               >
                 {user.photoURL ? (
                   <img
                     src={user.photoURL}
-                    alt={user.displayName || 'User'}
+                    alt={user.displayName || 'User profile avatar'}
                     className="h-6 w-6 rounded-full object-cover"
                     referrerPolicy="no-referrer"
                   />
                 ) : (
-                  <div className="flex h-6 w-6 items-center justify-center rounded-full bg-amber-500 text-zinc-950 font-bold text-xs">
+                  <div
+                    aria-hidden="true"
+                    className="flex h-6 w-6 items-center justify-center rounded-full bg-amber-500 text-zinc-950 font-bold text-xs"
+                  >
                     {(user.displayName || user.email || 'U')[0].toUpperCase()}
                   </div>
                 )}
@@ -176,7 +223,11 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
 
               {showUserMenu && (
-                <div className="absolute right-0 top-full z-50 mt-2 w-56 rounded-2xl border border-zinc-800 bg-zinc-900 p-2 shadow-2xl">
+                <div
+                  role="menu"
+                  aria-label="Account options"
+                  className="absolute right-0 top-full z-50 mt-2 w-56 rounded-2xl border border-zinc-800 bg-zinc-900 p-2 shadow-2xl"
+                >
                   <div className="px-3 py-2 border-b border-zinc-800">
                     <p className="font-medium text-xs text-zinc-200 truncate">
                       {user.displayName || 'Filmmaker'}
@@ -189,25 +240,27 @@ export const Navbar: React.FC<NavbarProps> = ({
 
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setShowUserMenu(false);
                       onOpenProjects();
                     }}
-                    className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                    className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800 hover:text-white"
                   >
-                    <FolderKanban className="h-3.5 w-3.5 text-amber-400" />
+                    <FolderKanban className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                     <span>My Saved Projects ({savedProjects.length})</span>
                   </button>
 
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setShowUserMenu(false);
-                      signOut();
+                      void signOut();
                     }}
                     className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs text-red-400 hover:bg-red-950/30"
                   >
-                    <LogOut className="h-3.5 w-3.5" />
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Sign Out</span>
                   </button>
                 </div>
@@ -226,7 +279,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               disabled={isAnalyzing}
               className="flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-700 hover:text-white disabled:opacity-50"
             >
-              <Film className="h-3.5 w-3.5" />
+              <Film className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">New Search</span>
             </button>
           )}
@@ -234,51 +287,58 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       {/* Mobile Tab Bar */}
-      <div className="flex lg:hidden items-center justify-around border-t border-zinc-850 bg-zinc-950/90 px-2 py-1.5">
+      <nav
+        aria-label="Mobile navigation"
+        className="flex lg:hidden items-center justify-around border-t border-zinc-800 bg-zinc-950/90 px-2 py-1.5"
+      >
         <button
           type="button"
           onClick={() => onChangeView('analysis')}
+          aria-current={activeView === 'analysis' ? 'page' : undefined}
           className={`flex flex-col items-center gap-0.5 px-3 py-1 text-[10px] font-mono ${
             activeView === 'analysis' ? 'text-amber-400 font-bold' : 'text-zinc-400'
           }`}
         >
-          <Film className="h-4 w-4" />
+          <Film className="h-4 w-4" aria-hidden="true" />
           <span>Feasibility</span>
         </button>
 
         <button
           type="button"
           onClick={() => onChangeView('maps')}
+          aria-current={activeView === 'maps' ? 'page' : undefined}
           className={`flex flex-col items-center gap-0.5 px-3 py-1 text-[10px] font-mono ${
             activeView === 'maps' ? 'text-blue-400 font-bold' : 'text-zinc-400'
           }`}
         >
-          <Compass className="h-4 w-4" />
+          <Compass className="h-4 w-4" aria-hidden="true" />
           <span>Maps</span>
         </button>
 
         <button
           type="button"
           onClick={() => onChangeView('chat')}
+          aria-current={activeView === 'chat' ? 'page' : undefined}
           className={`flex flex-col items-center gap-0.5 px-3 py-1 text-[10px] font-mono ${
             activeView === 'chat' ? 'text-purple-400 font-bold' : 'text-zinc-400'
           }`}
         >
-          <MessageSquare className="h-4 w-4" />
+          <MessageSquare className="h-4 w-4" aria-hidden="true" />
           <span>Chat</span>
         </button>
 
         <button
           type="button"
           onClick={() => onChangeView('voice')}
+          aria-current={activeView === 'voice' ? 'page' : undefined}
           className={`flex flex-col items-center gap-0.5 px-3 py-1 text-[10px] font-mono ${
             activeView === 'voice' ? 'text-emerald-400 font-bold' : 'text-zinc-400'
           }`}
         >
-          <Radio className="h-4 w-4" />
+          <Radio className="h-4 w-4" aria-hidden="true" />
           <span>Live Voice</span>
         </button>
-      </div>
+      </nav>
     </header>
   );
 };

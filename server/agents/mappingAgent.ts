@@ -3,11 +3,29 @@ import {
   MappingData,
   MapPointOfInterest,
   AirspaceZone,
+  VerificationStatus,
 } from '../types.js';
 import { generateContentWithRetry } from '../services/gemini.js';
+import { MappingResponseSchema, parseAndValidateAiJson } from '../validation/schemas.js';
+import { logger } from '../utils/logger.js';
 
-// Predefined verified landmark coordinate cache
-const LANDMARK_COORDS: Record<string, { lat: number; lng: number; city: string; hospital: any }> = {
+interface LandmarkHospitalInfo {
+  name: string;
+  distanceMiles: number;
+  driveTimeMinutes: number;
+  traumaLevel: string;
+  emergencyPhone: string;
+  address: string;
+}
+
+interface LandmarkCoordEntry {
+  lat: number;
+  lng: number;
+  city: string;
+  hospital: LandmarkHospitalInfo;
+}
+
+const LANDMARK_COORDS: Record<string, LandmarkCoordEntry> = {
   'griffith observatory': {
     lat: 34.1184,
     lng: -118.3004,
@@ -36,7 +54,7 @@ const LANDMARK_COORDS: Record<string, { lat: number; lng: number; city: string; 
   },
   'santa monica pier': {
     lat: 34.0099,
-    lng: -118.4960,
+    lng: -118.496,
     city: 'Santa Monica, CA',
     hospital: {
       name: 'UCLA Santa Monica Medical Center (Emergency & Trauma)',
@@ -75,49 +93,108 @@ const LANDMARK_COORDS: Record<string, { lat: number; lng: number; city: string; 
   },
 };
 
+function buildPointsOfInterest(
+  input: ProductionInput,
+  lat: number,
+  lng: number,
+  nearestHospital: LandmarkHospitalInfo
+): MapPointOfInterest[] {
+  const pointsOfInterest: MapPointOfInterest[] = [
+    {
+      id: 'poi-shoot',
+      type: 'SHOOT_POINT',
+      name: `Primary Shoot Point: ${input.location}`,
+      latitude: lat,
+      longitude: lng,
+      description: 'Designated camera setup area, cast holding, and active filming perimeter.',
+      details: `${input.shootType} filming | Crew: ${input.crewSize} | Duration: ${input.shootDurationDays} days`,
+      distanceFromShoot: '0.0 miles',
+    },
+    {
+      id: 'poi-basecamp',
+      type: 'BASECAMP_STAGING',
+      name: 'Estimated Basecamp & Truck Staging Area',
+      latitude: lat + 0.0028,
+      longitude: lng + 0.0035,
+      description: 'Illustrative nearby staging offset for equipment trucks and generator parking.',
+      details: 'Confirm exact curbside/lot assignment with local film permit officer.',
+      distanceFromShoot: '~0.25 miles',
+    },
+    {
+      id: 'poi-hospital',
+      type: 'HOSPITAL',
+      name: nearestHospital.name,
+      latitude: lat + 0.015,
+      longitude: lng - 0.012,
+      description: 'Nearest Emergency & Trauma Receiving Facility.',
+      details: `${nearestHospital.traumaLevel} | Phone: ${nearestHospital.emergencyPhone} | ETA: ~${nearestHospital.driveTimeMinutes} mins`,
+      distanceFromShoot: `${nearestHospital.distanceMiles} miles`,
+    },
+  ];
+
+  if (input.requirements.roadUsage) {
+    pointsOfInterest.push({
+      id: 'poi-closure',
+      type: 'ROAD_CLOSURE',
+      name: 'Estimated Intermittent Traffic Control (ITC) Point',
+      latitude: lat - 0.0022,
+      longitude: lng - 0.0031,
+      description: 'Illustrative rolling closure perimeter subject to municipal traffic authority approval.',
+      details: 'Verify exact street hold limits and officer deployment with local police/DOT.',
+      distanceFromShoot: '~0.2 miles',
+    });
+  }
+
+  return pointsOfInterest;
+}
+
 /**
- * Generate mapping and airspace logistics data for the production location
+ * Generates GIS mapping, trauma center, and airspace logistics for the production location.
+ * Isolates AI geocoding failures cleanly without failing the main analysis.
  */
 export async function runMappingAgent(
-  input: ProductionInput
+  input: ProductionInput,
+  onWarning?: (message: string) => void
 ): Promise<MappingData> {
   const locLower = input.location.toLowerCase();
-  let baseCoords = { lat: 34.0522, lng: -118.2437 }; // Default LA if unresolved
-  let nearestHospital = {
-    name: 'Regional County General Hospital (Level I Trauma)',
-    distanceMiles: 3.2,
-    driveTimeMinutes: 11,
-    traumaLevel: 'Level I Trauma Center',
-    emergencyPhone: '911 / (213) 555-0199',
-    address: 'Direct Emergency Medical Corridor',
+  let matchedLandmark = false;
+  let baseCoords = { lat: 34.0522, lng: -118.2437 };
+  let nearestHospital: LandmarkHospitalInfo = {
+    name: 'Nearest Regional Emergency / Trauma Hospital (Confirm Locally)',
+    distanceMiles: 3.0,
+    driveTimeMinutes: 10,
+    traumaLevel: 'Emergency / Trauma Receiving Facility',
+    emergencyPhone: '911',
+    address: 'Verify exact nearest emergency department address on final call sheet',
   };
 
-  // Check landmark coordinates first
   for (const [key, val] of Object.entries(LANDMARK_COORDS)) {
     if (locLower.includes(key)) {
+      matchedLandmark = true;
       baseCoords = { lat: val.lat, lng: val.lng };
       nearestHospital = val.hospital;
       break;
     }
   }
 
-  // Attempt dynamic geocoding and hospital lookup via Gemini
   try {
     const prompt = `You are a film location scout and GIS safety coordinator.
 Analyze filming location: "${input.location}".
-Provide the exact coordinates, nearest Level 1/2 trauma hospital, and airspace status for commercial filming.
+Provide approximate coordinates, nearest emergency/trauma hospital, and FAA/local airspace status for commercial filming.
+Never fabricate emergency phone numbers—use "911" if exact hospital desk phone is uncertain.
+
 Return ONLY valid JSON matching this schema:
 {
   "latitude": 34.05,
   "longitude": -118.25,
-  "formattedAddress": "Full clean address or landmark description",
+  "formattedAddress": "Full location description",
   "jurisdictionZoneName": "Park District / City Filming Zone name",
   "airspace": {
     "classification": "Class B / Class C / Class D / Class G",
     "status": "CLEAR" | "ADVISORY" | "RESTRICTED" | "PROHIBITED",
     "ceilingFeet": 400,
     "bufferRadiusMeters": 1000,
-    "description": "Factual FAA and municipal airspace summary",
+    "description": "FAA and municipal airspace summary",
     "notices": ["Notice 1", "Notice 2"],
     "faaWaiverRequired": true
   },
@@ -126,94 +203,39 @@ Return ONLY valid JSON matching this schema:
     "distanceMiles": 2.5,
     "driveTimeMinutes": 8,
     "traumaLevel": "Level I Trauma Center",
-    "emergencyPhone": "Emergency Phone number",
+    "emergencyPhone": "911",
     "address": "Hospital street address"
   }
 }`;
 
     const jsonStr = await generateContentWithRetry(prompt, {
       responseMimeType: 'application/json',
-      temperature: 0.1,
     });
 
-    const parsed = JSON.parse(jsonStr);
-    if (parsed.latitude && parsed.longitude && typeof parsed.latitude === 'number') {
-      baseCoords = { lat: parsed.latitude, lng: parsed.longitude };
-    }
-    if (parsed.nearestHospital && parsed.nearestHospital.name) {
-      nearestHospital = {
-        name: parsed.nearestHospital.name,
-        distanceMiles: Number(parsed.nearestHospital.distanceMiles) || 3.0,
-        driveTimeMinutes: Number(parsed.nearestHospital.driveTimeMinutes) || 10,
-        traumaLevel: parsed.nearestHospital.traumaLevel || 'Level I Trauma Center',
-        emergencyPhone: parsed.nearestHospital.emergencyPhone || '911',
-        address: parsed.nearestHospital.address || 'Local Medical Center',
-      };
+    const parsed = parseAndValidateAiJson(jsonStr, MappingResponseSchema);
+    baseCoords = { lat: parsed.latitude, lng: parsed.longitude };
+    if (parsed.nearestHospital) {
+      nearestHospital = parsed.nearestHospital;
     }
 
     const airspace: AirspaceZone = {
-      classification: parsed.airspace?.classification || (input.requirements.drone ? 'Class G Airspace (FAA Part 107)' : 'Standard Surface Airspace'),
-      status: parsed.airspace?.status || (input.requirements.drone ? 'RESTRICTED' : 'CLEAR'),
-      ceilingFeet: Number(parsed.airspace?.ceilingFeet) || 400,
-      bufferRadiusMeters: Number(parsed.airspace?.bufferRadiusMeters) || 1200,
-      description: parsed.airspace?.description || 'Commercial drone operations restricted without FAA Part 107 waiver and municipal film office airspace permit.',
-      notices: Array.isArray(parsed.airspace?.notices) ? parsed.airspace.notices : [
-        'Mandatory visual line of sight (VLOS) during all camera passes',
-        'No flights directly over non-participating persons without safety waivers',
-        'Maximum operating altitude strictly capped at 400ft AGL',
+      classification:
+        parsed.airspace?.classification ||
+        (input.requirements.drone ? 'Class G / FAA Part 107 Review Required' : 'Standard Surface Airspace'),
+      status: parsed.airspace?.status || (input.requirements.drone ? 'RESTRICTED' : 'ADVISORY'),
+      ceilingFeet: parsed.airspace?.ceilingFeet ?? 400,
+      bufferRadiusMeters: parsed.airspace?.bufferRadiusMeters ?? 1000,
+      description:
+        parsed.airspace?.description ||
+        'Confirm FAA LAANC / Part 107 airspace authorization and municipal takeoff rules before flight.',
+      notices: parsed.airspace?.notices || [
+        'Maintain visual line of sight (VLOS) during all UAS operations',
+        'Verify municipal park/property ground takeoff rules separately from FAA airspace',
       ],
       faaWaiverRequired: parsed.airspace?.faaWaiverRequired ?? Boolean(input.requirements.drone),
     };
 
-    // Calculate realistic offset POIs around the shoot center
-    const lat = baseCoords.lat;
-    const lng = baseCoords.lng;
-
-    const pointsOfInterest: MapPointOfInterest[] = [
-      {
-        id: 'poi-shoot',
-        type: 'SHOOT_POINT',
-        name: `Primary Shoot Point: ${input.location}`,
-        latitude: lat,
-        longitude: lng,
-        description: 'Designated camera setup area, cast holding, and active filming perimeter.',
-        details: `${input.shootType} filming | Crew: ${input.crewSize} | Duration: ${input.shootDurationDays} days`,
-        distanceFromShoot: '0.0 miles',
-      },
-      {
-        id: 'poi-basecamp',
-        type: 'BASECAMP_STAGING',
-        name: 'Production Basecamp & Heavy Grip Truck Staging',
-        latitude: lat + 0.0028,
-        longitude: lng + 0.0035,
-        description: 'Dedicated parking zone for generator vans, equipment trucks, catering, and honeywagons.',
-        details: 'Permitted commercial staging area with load-in access.',
-        distanceFromShoot: '0.25 miles',
-      },
-      {
-        id: 'poi-hospital',
-        type: 'HOSPITAL',
-        name: nearestHospital.name,
-        latitude: lat + 0.015,
-        longitude: lng - 0.012,
-        description: `Designated Emergency Hospital & Trauma Receiving Facility.`,
-        details: `${nearestHospital.traumaLevel} | Phone: ${nearestHospital.emergencyPhone} | ETA: ${nearestHospital.driveTimeMinutes} mins`,
-        distanceFromShoot: `${nearestHospital.distanceMiles} miles`,
-      },
-    ];
-
-    if (input.requirements.roadUsage) {
-      pointsOfInterest.push({
-        id: 'poi-closure',
-        type: 'ROAD_CLOSURE',
-        name: 'Intermittent Traffic Control (ITC) Gate',
-        latitude: lat - 0.0022,
-        longitude: lng - 0.0031,
-        description: 'Designated rolling closure holding point manned by assigned police motorcycle officers.',
-        details: 'Max 3-minute traffic holds permitted per municipal filming protocol.',
-        distanceFromShoot: '0.2 miles',
-      });
-    }
+    const verificationStatus: VerificationStatus = matchedLandmark ? 'VERIFIED_SOURCE' : 'AI_SYNTHESIS';
 
     return {
       center: { latitude: baseCoords.lat, longitude: baseCoords.lng },
@@ -221,50 +243,42 @@ Return ONLY valid JSON matching this schema:
       formattedAddress: parsed.formattedAddress || input.location,
       jurisdictionZoneName: parsed.jurisdictionZoneName || `${input.location} Filming Zone`,
       airspace,
-      pointsOfInterest,
+      pointsOfInterest: buildPointsOfInterest(input, baseCoords.lat, baseCoords.lng, nearestHospital),
       nearestHospital,
+      verification_status: verificationStatus,
     };
   } catch (err) {
-    console.warn('Mapping agent fallback:', err);
-    // Standard robust fallback
+    logger.warn('Mapping agent degraded gracefully to baseline GIS estimates', {
+      location: input.location,
+      error: err instanceof Error ? err : new Error(String(err)),
+    });
+    onWarning?.(
+      matchedLandmark
+        ? 'Live airspace enrichment was unavailable; map uses verified landmark coordinates and estimated airspace notices.'
+        : 'Live geocoding was unavailable; map coordinates and emergency hospital markers are approximate estimates.'
+    );
+
     return {
       center: { latitude: baseCoords.lat, longitude: baseCoords.lng },
-      zoom: 15,
+      zoom: 14,
       formattedAddress: input.location,
-      jurisdictionZoneName: `${input.location} Commercial Filming Jurisdiction`,
+      jurisdictionZoneName: `${input.location} Filming Zone (Estimated)`,
       airspace: {
-        classification: 'Class G Airspace (FAA Part 107)',
-        status: input.requirements.drone ? 'RESTRICTED' : 'CLEAR',
+        classification: 'Unverified Local Airspace (Confirm FAA LAANC)',
+        status: input.requirements.drone ? 'RESTRICTED' : 'ADVISORY',
         ceilingFeet: 400,
         bufferRadiusMeters: 1000,
-        description: 'FAA Part 107 operations permitted with remote pilot in command (PIC) credentials.',
+        description:
+          'Verify FAA Part 107 / LAANC airspace clearance and local takeoff restrictions prior to deployment.',
         notices: [
-          'Fly strictly within designated safety envelope',
-          'Coordinate with local municipal film desk prior to liftoff',
+          'Verify current FAA UAS Facility Map & TFRs before flight',
+          'Coordinate with local film office prior to drone liftoff',
         ],
         faaWaiverRequired: Boolean(input.requirements.drone),
       },
-      pointsOfInterest: [
-        {
-          id: 'poi-shoot',
-          type: 'SHOOT_POINT',
-          name: `Filming Location: ${input.location}`,
-          latitude: baseCoords.lat,
-          longitude: baseCoords.lng,
-          description: 'Primary filming perimeter.',
-          distanceFromShoot: '0.0 miles',
-        },
-        {
-          id: 'poi-basecamp',
-          type: 'BASECAMP_STAGING',
-          name: 'Equipment Staging & Grip Vehicle Zone',
-          latitude: baseCoords.lat + 0.0025,
-          longitude: baseCoords.lng + 0.0025,
-          description: 'Authorized basecamp parking.',
-          distanceFromShoot: '0.2 miles',
-        },
-      ],
+      pointsOfInterest: buildPointsOfInterest(input, baseCoords.lat, baseCoords.lng, nearestHospital),
       nearestHospital,
+      verification_status: matchedLandmark ? 'ESTIMATE' : 'UNCONFIRMED',
     };
   }
 }

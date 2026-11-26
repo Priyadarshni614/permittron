@@ -4,7 +4,6 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signOut,
-  onAuthStateChanged,
   User,
   Auth,
 } from 'firebase/auth';
@@ -12,18 +11,42 @@ import {
   getFirestore,
   collection,
   doc,
+  getDoc,
+  getDocFromServer,
   setDoc,
+  updateDoc,
   getDocs,
   deleteDoc,
   query,
   where,
-  orderBy,
+  serverTimestamp,
+  Timestamp,
   Firestore,
 } from 'firebase/firestore';
 import firebaseConfigData from '../../firebase-applet-config.json';
 import { AnalysisResponse } from '../types.js';
 
-// Initialize Firebase App singleton
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId: string | undefined;
+    email: string | null | undefined;
+    emailVerified: boolean | undefined;
+    isAnonymous: boolean | undefined;
+  };
+}
+
 let app: FirebaseApp;
 if (getApps().length === 0) {
   app = initializeApp({
@@ -39,29 +62,141 @@ if (getApps().length === 0) {
 }
 
 export const auth: Auth = getAuth(app);
-export const db: Firestore = getFirestore(
-  app,
-  firebaseConfigData.firestoreDatabaseId || undefined
-);
+export const db: Firestore = firebaseConfigData.firestoreDatabaseId
+  ? getFirestore(app, firebaseConfigData.firestoreDatabaseId)
+  : getFirestore(app);
 export const googleProvider = new GoogleAuthProvider();
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+    },
+  };
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection(): Promise<void> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.warn('Firestore offline check: check network or Firebase project configuration.');
+    }
+  }
+}
+void testConnection();
+
+function toIsoString(val: unknown): string {
+  if (val instanceof Timestamp) {
+    return val.toDate().toISOString();
+  }
+  if (
+    val &&
+    typeof val === 'object' &&
+    'toDate' in val &&
+    typeof (val as { toDate: unknown }).toDate === 'function'
+  ) {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof val === 'string' && val.trim()) {
+    return val;
+  }
+  return new Date().toISOString();
+}
+
+function sanitizeFirestoreId(rawId: string, prefix: string): string {
+  const cleaned = rawId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 120);
+  return cleaned || `${prefix}-${Date.now()}`;
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+/**
+ * Returns the current authenticated user's Firebase ID token, or null if signed out.
+ */
+export async function getAuthToken(forceRefresh = false): Promise<string | null> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return null;
+  return currentUser.getIdToken(forceRefresh);
+}
+
+/**
+ * Performs an authenticated fetch to protected backend endpoints, attaching
+ * the current user's Firebase Bearer ID token. Automatically retries once with
+ * a refreshed token on 401 if a user is signed in.
+ */
+export async function authorizedFetch(
+  input: RequestInfo | URL,
+  init: RequestInit = {}
+): Promise<Response> {
+  const token = await getAuthToken(false);
+  if (!token) {
+    throw new Error('AUTH_REQUIRED');
+  }
+
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+
+  const response = await fetch(input, { ...init, headers });
+  if (response.status === 401 && auth.currentUser) {
+    const refreshedToken = await getAuthToken(true);
+    if (refreshedToken) {
+      headers.set('Authorization', `Bearer ${refreshedToken}`);
+      return fetch(input, { ...init, headers });
+    }
+  }
+  return response;
+}
 
 export async function signInWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
-  // Store or update user in users collection
   try {
     const userDocRef = doc(db, 'users', result.user.uid);
-    await setDoc(
-      userDocRef,
-      {
-        email: result.user.email || '',
-        displayName: result.user.displayName || '',
-        photoURL: result.user.photoURL || '',
-        updatedAt: new Date().toISOString(),
-      },
-      { merge: true }
-    );
+    const existing = await getDoc(userDocRef);
+    const baseProfile = {
+      email: result.user.email || '',
+      displayName: (result.user.displayName || '').slice(0, 150),
+      photoURL: (result.user.photoURL || '').slice(0, 2048),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (existing.exists()) {
+      await updateDoc(userDocRef, baseProfile);
+    } else {
+      await setDoc(userDocRef, {
+        ...baseProfile,
+        createdAt: serverTimestamp(),
+      });
+    }
   } catch (err) {
-    console.warn('Firestore user profile sync error:', err);
+    console.warn('Firestore user profile sync error:', err instanceof Error ? err.message : err);
   }
   return result.user;
 }
@@ -85,42 +220,91 @@ export async function saveProjectToFirestore(
   userId: string,
   analysisData: AnalysisResponse
 ): Promise<string> {
-  const projectId = analysisData.id || `perm-${Date.now()}`;
+  const projectId = sanitizeFirestoreId(analysisData.id || `perm-${Date.now()}`, 'perm');
+  const path = `savedProjects/${projectId}`;
   const docRef = doc(db, 'savedProjects', projectId);
-  const now = new Date().toISOString();
 
-  const record: SavedProjectRecord = {
+  const locationStr = (
+    analysisData.location.formatted_name ||
+    analysisData.input.location ||
+    'Filming Location'
+  )
+    .trim()
+    .slice(0, 300);
+  const titleStr = `${analysisData.input.shootType || 'Film'} - ${locationStr}`.slice(0, 300);
+  const jurisdictionStr = (analysisData.jurisdictions[0]?.name || 'Municipal Film Bureau')
+    .trim()
+    .slice(0, 250);
+
+  const payload = {
     id: projectId,
     userId,
-    title: `${analysisData.input.shootType} - ${analysisData.location.formatted_name || analysisData.input.location}`,
-    location: analysisData.location.formatted_name || analysisData.input.location,
-    jurisdiction: analysisData.jurisdictions[0]?.name || 'Municipal Film Bureau',
-    analysisData,
-    createdAt: analysisData.timestamp || now,
-    updatedAt: now,
+    title: titleStr || 'Saved Film Production',
+    location: locationStr || 'Filming Location',
+    jurisdiction: jurisdictionStr,
+    analysisData: stripUndefinedDeep(analysisData),
+    updatedAt: serverTimestamp(),
   };
 
-  await setDoc(docRef, record);
-  return projectId;
+  try {
+    let exists = false;
+    try {
+      const existing = await getDoc(docRef);
+      exists = existing.exists();
+    } catch {
+      exists = false;
+    }
+
+    if (exists) {
+      await updateDoc(docRef, payload);
+    } else {
+      await setDoc(docRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return projectId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
 }
 
 export async function getUserSavedProjects(userId: string): Promise<SavedProjectRecord[]> {
-  const col = collection(db, 'savedProjects');
-  const q = query(col, where('userId', '==', userId));
-  const snap = await getDocs(q);
-  const projects: SavedProjectRecord[] = [];
-  snap.forEach((docSnap) => {
-    projects.push(docSnap.data() as SavedProjectRecord);
-  });
-  // Sort descending by updatedAt
-  return projects.sort(
-    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-  );
+  try {
+    const col = collection(db, 'savedProjects');
+    const q = query(col, where('userId', '==', userId));
+    const snap = await getDocs(q);
+    const projects: SavedProjectRecord[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data();
+      projects.push({
+        id: String(data.id || docSnap.id),
+        userId: String(data.userId || userId),
+        title: String(data.title || 'Untitled Project'),
+        location: String(data.location || ''),
+        jurisdiction: String(data.jurisdiction || ''),
+        analysisData: data.analysisData as AnalysisResponse,
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      });
+    });
+    return projects.sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'savedProjects');
+  }
 }
 
 export async function deleteSavedProjectFromFirestore(projectId: string): Promise<void> {
-  const docRef = doc(db, 'savedProjects', projectId);
-  await deleteDoc(docRef);
+  const safeId = sanitizeFirestoreId(projectId, 'perm');
+  const path = `savedProjects/${safeId}`;
+  try {
+    const docRef = doc(db, 'savedProjects', safeId);
+    await deleteDoc(docRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
 }
 
 export interface ChatSessionRecord {
@@ -141,19 +325,63 @@ export async function saveChatSessionToFirestore(
   userId: string,
   session: ChatSessionRecord
 ): Promise<void> {
-  const docRef = doc(db, 'chatSessions', session.id);
-  await setDoc(docRef, { ...session, userId, updatedAt: new Date().toISOString() }, { merge: true });
+  const safeId = sanitizeFirestoreId(session.id, 'chat');
+  const path = `chatSessions/${safeId}`;
+  const docRef = doc(db, 'chatSessions', safeId);
+
+  const payload = {
+    id: safeId,
+    userId,
+    title: (session.title.trim() || 'Permitting Counsel Chat').slice(0, 250),
+    modelUsed: (session.modelUsed.trim() || 'gemini-4-hydrogen').slice(0, 100),
+    messages: stripUndefinedDeep(session.messages.slice(-100)),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    let exists = false;
+    try {
+      const existing = await getDoc(docRef);
+      exists = existing.exists();
+    } catch {
+      exists = false;
+    }
+
+    if (exists) {
+      await updateDoc(docRef, payload);
+    } else {
+      await setDoc(docRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
 }
 
 export async function getUserChatSessions(userId: string): Promise<ChatSessionRecord[]> {
-  const col = collection(db, 'chatSessions');
-  const q = query(col, where('userId', '==', userId));
-  const snap = await getDocs(q);
-  const sessions: ChatSessionRecord[] = [];
-  snap.forEach((docSnap) => {
-    sessions.push(docSnap.data() as ChatSessionRecord);
-  });
-  return sessions.sort(
-    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-  );
+  try {
+    const col = collection(db, 'chatSessions');
+    const q = query(col, where('userId', '==', userId));
+    const snap = await getDocs(q);
+    const sessions: ChatSessionRecord[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data();
+      sessions.push({
+        id: String(data.id || docSnap.id),
+        userId: String(data.userId || userId),
+        title: String(data.title || 'Chat Session'),
+        modelUsed: String(data.modelUsed || 'gemini-4-hydrogen'),
+        messages: Array.isArray(data.messages) ? data.messages : [],
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      });
+    });
+    return sessions.sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'chatSessions');
+  }
 }

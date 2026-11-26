@@ -14,7 +14,8 @@ import { AnalysisResponse } from '../types.js';
 interface AuthContextType {
   user: User | null;
   loading: boolean;
-  signIn: () => Promise<void>;
+  signIn: () => Promise<User>;
+  ensureSignedIn: () => Promise<User>;
   signOut: () => Promise<void>;
   savedProjects: SavedProjectRecord[];
   refreshSavedProjects: () => Promise<void>;
@@ -49,25 +50,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const refreshSavedProjects = async () => {
-    if (!user) return;
+    const current = auth.currentUser;
+    if (!current) return;
     try {
-      const list = await getUserSavedProjects(user.uid);
+      const list = await getUserSavedProjects(current.uid);
       setSavedProjects(list);
     } catch (err) {
       console.warn('Failed to refresh saved projects:', err);
     }
   };
 
-  const signIn = async () => {
+  const signIn = async (): Promise<User> => {
+    const u = await signInWithGoogle();
+    setUser(u);
     try {
-      const u = await signInWithGoogle();
-      setUser(u);
       const list = await getUserSavedProjects(u.uid);
       setSavedProjects(list);
     } catch (err) {
-      console.warn('Sign-in notice:', err);
-      throw err;
+      console.warn('Failed to load saved projects after sign-in:', err);
     }
+    return u;
+  };
+
+  const ensureSignedIn = async (): Promise<User> => {
+    if (auth.currentUser) {
+      return auth.currentUser;
+    }
+    return signIn();
   };
 
   const handleSignOut = async () => {
@@ -77,14 +86,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const saveCurrentProject = async (analysis: AnalysisResponse): Promise<string | null> => {
-    if (!user) {
-      // Trigger sign in first if not authenticated
-      await signIn();
-    }
-    const currentUserId = auth.currentUser?.uid;
-    if (!currentUserId) return null;
-
-    const id = await saveProjectToFirestore(currentUserId, analysis);
+    const activeUser = await ensureSignedIn();
+    const id = await saveProjectToFirestore(activeUser.uid, analysis);
     await refreshSavedProjects();
     return id;
   };
@@ -100,6 +103,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         loading,
         signIn,
+        ensureSignedIn,
         signOut: handleSignOut,
         savedProjects,
         refreshSavedProjects,

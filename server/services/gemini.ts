@@ -1,11 +1,33 @@
 import { GoogleGenAI } from '@google/genai';
+import { ExternalServiceError } from '../middleware/errorHandler.js';
+import { withTimeout } from '../utils/concurrency.js';
+import { logger } from '../utils/logger.js';
 
 let geminiClient: GoogleGenAI | null = null;
+
+export const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+export const TRANSCRIBE_GEMINI_MODEL = 'gemini-3.5-transcribe';
+export const LIVE_GEMINI_MODEL = 'gemini-3.8-live';
+
+export const SUPPORTED_MODELS = [
+  PRIMARY_GEMINI_MODEL,
+  FALLBACK_GEMINI_MODEL,
+] as const;
+
+export function isGeminiConfigured(): boolean {
+  const apiKey = process.env.GEMINI_API_KEY;
+  return Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY');
+}
 
 export function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error('GEMINI_API_KEY environment variable is missing or unconfigured.');
+    throw new ExternalServiceError(
+      'gemini',
+      'Gemini AI integration is not configured on the server.',
+      503
+    );
   }
 
   if (!geminiClient) {
@@ -22,50 +44,97 @@ export function getGeminiClient(): GoogleGenAI {
   return geminiClient;
 }
 
-// Priority models that are active and supported per Gemini API guidelines
-export const SUPPORTED_MODELS = [
-  'gemini-3.5-flash',
-  'gemini-3.1-flash-lite',
-  'gemini-3.1-pro-preview',
-];
+export interface GenerateWithRetryConfig {
+  responseMimeType?: string;
+  systemInstruction?: string;
+  timeoutMs?: number;
+  models?: readonly string[];
+}
 
-export const PRIMARY_GEMINI_MODEL = SUPPORTED_MODELS[0];
-export const GEMINI_MODEL = PRIMARY_GEMINI_MODEL;
+function isRetryableGeminiError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status;
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes('429') ||
+    msg.includes('503') ||
+    msg.includes('timed out') ||
+    msg.includes('rate limit') ||
+    msg.includes('quota') ||
+    msg.includes('unavailable') ||
+    msg.includes('econnreset')
+  );
+}
 
 /**
- * Robust generator with automatic model failover across supported active models
- * to handle rate-limits (429) or transient spikes (503) seamlessly.
+ * Robust generator with strict timeouts, exponential backoff, and model failover
+ * across supported active Gemini models.
  */
 export async function generateContentWithRetry(
   prompt: string,
-  config: { responseMimeType?: string; temperature?: number } = {}
+  config: GenerateWithRetryConfig = {}
 ): Promise<string> {
   const client = getGeminiClient();
-  let lastError: any = null;
+  const models = config.models && config.models.length > 0 ? config.models : SUPPORTED_MODELS;
+  const timeoutMs = config.timeoutMs ?? 25_000;
 
-  for (const model of SUPPORTED_MODELS) {
-    try {
-      const res = await client.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          responseMimeType: config.responseMimeType || 'application/json',
-          temperature: config.temperature ?? 0.1,
-        },
-      });
+  let lastError: unknown = null;
 
-      const text = res.text?.trim();
-      if (text) {
-        return text;
+  for (let modelIndex = 0; modelIndex < models.length; modelIndex += 1) {
+    const model = models[modelIndex];
+    const maxAttempts = isRetryableGeminiError(lastError) ? 1 : 2;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        const res = await withTimeout(
+          client.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              responseMimeType: config.responseMimeType || 'application/json',
+              ...(config.systemInstruction ? { systemInstruction: config.systemInstruction } : {}),
+            },
+          }),
+          timeoutMs,
+          `Gemini generateContent (${model})`
+        );
+
+        const text = res.text?.trim();
+        if (text) {
+          return text;
+        }
+        throw new Error(`Model ${model} returned an empty response.`);
+      } catch (err) {
+        lastError = err;
+        logger.warn('Gemini model attempt failed', {
+          model,
+          attempt: attempt + 1,
+          error: err instanceof Error ? err : new Error(String(err)),
+        });
+
+        if (attempt + 1 < maxAttempts && isRetryableGeminiError(err)) {
+          const backoffMs = 250 * Math.pow(2, attempt);
+          await new Promise((resolve) => setTimeout(resolve, backoffMs));
+          continue;
+        }
+        break;
       }
-    } catch (err: any) {
-      lastError = err;
-      const msg = String(err?.message || err);
-      console.warn(`Model ${model} encountered error: ${msg}. Attempting next available model...`);
-      // Brief pause before trying the next model
-      await new Promise((r) => setTimeout(r, 200));
+    }
+
+    if (modelIndex + 1 < models.length) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
     }
   }
 
-  throw lastError;
+  if (lastError instanceof ExternalServiceError) {
+    throw lastError;
+  }
+
+  throw new ExternalServiceError(
+    'gemini',
+    'AI research service is temporarily unavailable. Please try again shortly.',
+    502
+  );
 }

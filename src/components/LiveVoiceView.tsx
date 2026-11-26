@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Mic,
   MicOff,
@@ -6,12 +6,27 @@ import {
   PhoneOff,
   Radio,
   Volume2,
-  Sparkles,
   AlertCircle,
-  Activity,
+  LogIn,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.js';
+import { getAuthToken } from '../lib/firebase.js';
+
+interface WindowWithWebkitAudio extends Window {
+  webkitAudioContext?: typeof AudioContext;
+}
+
+function createAudioContext(sampleRate: number): AudioContext {
+  const win = window as WindowWithWebkitAudio;
+  const Ctx = window.AudioContext || win.webkitAudioContext;
+  if (!Ctx) {
+    throw new Error('Web Audio API is not supported in this browser.');
+  }
+  return new Ctx({ sampleRate });
+}
 
 export const LiveVoiceView: React.FC = () => {
+  const { user, signIn, ensureSignedIn } = useAuth();
   const [isConnected, setIsConnected] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [status, setStatus] = useState<
@@ -33,7 +48,6 @@ export const LiveVoiceView: React.FC = () => {
     isMutedRef.current = isMuted;
   }, [isMuted]);
 
-  // Convert Float32Array to 16-bit little-endian PCM base64
   const floatTo16BitPCMBase64 = (float32Array: Float32Array): string => {
     const buffer = new ArrayBuffer(float32Array.length * 2);
     const view = new DataView(buffer);
@@ -42,7 +56,6 @@ export const LiveVoiceView: React.FC = () => {
       const s = Math.max(-1, Math.min(1, float32Array[i]));
       view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
     }
-    // Base64 encode
     let binary = '';
     const bytes = new Uint8Array(buffer);
     for (let i = 0; i < bytes.byteLength; i++) {
@@ -51,11 +64,7 @@ export const LiveVoiceView: React.FC = () => {
     return btoa(binary);
   };
 
-  // Decode 24kHz raw PCM little-endian base64 into AudioBuffer
-  const pcm24kToAudioBuffer = (
-    ctx: AudioContext,
-    base64: string
-  ): AudioBuffer => {
+  const pcm24kToAudioBuffer = (ctx: AudioContext, base64: string): AudioBuffer => {
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
@@ -75,12 +84,11 @@ export const LiveVoiceView: React.FC = () => {
 
   const playAudioChunk = (base64Audio: string) => {
     if (!outputAudioCtxRef.current) {
-      outputAudioCtxRef.current = new (window.AudioContext ||
-        (window as any).webkitAudioContext)({ sampleRate: 24000 });
+      outputAudioCtxRef.current = createAudioContext(24000);
     }
     const ctx = outputAudioCtxRef.current;
     if (ctx.state === 'suspended') {
-      ctx.resume();
+      void ctx.resume();
     }
 
     try {
@@ -111,127 +119,21 @@ export const LiveVoiceView: React.FC = () => {
     }
   };
 
-  const stopAllPlayback = () => {
+  const stopAllPlayback = useCallback(() => {
     for (const src of activeSourcesRef.current) {
       try {
         src.stop();
-      } catch (e) {}
+      } catch {
+        // Ignore already-stopped source nodes
+      }
     }
     activeSourcesRef.current = [];
     if (outputAudioCtxRef.current) {
       nextStartTimeRef.current = outputAudioCtxRef.current.currentTime;
     }
-  };
+  }, []);
 
-  const startVoiceSession = async () => {
-    setErrorMessage(null);
-    setStatus('connecting');
-
-    try {
-      // 1. Setup mic
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          sampleRate: 16000,
-          echoCancellation: true,
-          noiseSuppression: true,
-        },
-      });
-      mediaStreamRef.current = stream;
-
-      // 2. Setup Web Audio for capture (16kHz)
-      const inputCtx = new (window.AudioContext || (window as any).webkitAudioContext)({
-        sampleRate: 16000,
-      });
-      inputAudioCtxRef.current = inputCtx;
-      if (inputCtx.state === 'suspended') {
-        await inputCtx.resume();
-      }
-
-      const source = inputCtx.createMediaStreamSource(stream);
-      const processor = inputCtx.createScriptProcessor(4096, 1, 1);
-      processorRef.current = processor;
-
-      // Setup output audio context
-      outputAudioCtxRef.current = new (window.AudioContext ||
-        (window as any).webkitAudioContext)({ sampleRate: 24000 });
-      nextStartTimeRef.current = 0;
-
-      // 3. Connect WebSocket to server
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/live`;
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        setIsConnected(true);
-        setStatus('listening');
-        console.log('Live API WebSocket open');
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.error) {
-            setErrorMessage(msg.error);
-            setStatus('error');
-            return;
-          }
-          if (msg.interrupted) {
-            stopAllPlayback();
-            setStatus('listening');
-          }
-          if (msg.audio) {
-            playAudioChunk(msg.audio);
-          }
-        } catch (e) {
-          console.warn('WS message parse error:', e);
-        }
-      };
-
-      ws.onerror = (err) => {
-        console.warn('WebSocket Live API notice:', err);
-        setErrorMessage('WebSocket connection error. Verify network and server.');
-        setStatus('error');
-      };
-
-      ws.onclose = () => {
-        setIsConnected(false);
-        setStatus('idle');
-      };
-
-      // 4. Stream audio from microphone
-      processor.onaudioprocess = (e) => {
-        if (isMutedRef.current || ws.readyState !== WebSocket.OPEN) return;
-
-        const inputData = e.inputBuffer.getChannelData(0);
-
-        // Compute instant level for meter
-        let sum = 0;
-        for (let i = 0; i < inputData.length; i++) {
-          sum += Math.abs(inputData[i]);
-        }
-        setAudioLevel(Math.min(100, Math.round((sum / inputData.length) * 400)));
-
-        const base64 = floatTo16BitPCMBase64(inputData);
-        ws.send(JSON.stringify({ audio: base64 }));
-      };
-
-      source.connect(processor);
-      processor.connect(inputCtx.destination);
-    } catch (err: any) {
-      console.warn('Live API voice session notice:', err);
-      setErrorMessage(
-        err?.name === 'NotAllowedError'
-          ? 'Microphone permission denied. Allow mic access in browser settings.'
-          : err?.message || 'Could not initialize Live API voice session.'
-      );
-      setStatus('error');
-      endVoiceSession();
-    }
-  };
-
-  const endVoiceSession = () => {
+  const endVoiceSession = useCallback(() => {
     stopAllPlayback();
 
     if (wsRef.current) {
@@ -262,27 +164,145 @@ export const LiveVoiceView: React.FC = () => {
     setIsConnected(false);
     setStatus('idle');
     setAudioLevel(0);
+  }, [stopAllPlayback]);
+
+  const startVoiceSession = async () => {
+    setErrorMessage(null);
+    setStatus('connecting');
+
+    let token: string | null = null;
+    try {
+      await ensureSignedIn();
+      token = await getAuthToken(true);
+      if (!token) {
+        throw new Error('Authentication token unavailable.');
+      }
+    } catch {
+      setErrorMessage('Please sign in with Google to start a live voice session.');
+      setStatus('error');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          sampleRate: 16000,
+          echoCancellation: true,
+          noiseSuppression: true,
+        },
+      });
+      mediaStreamRef.current = stream;
+
+      const inputCtx = createAudioContext(16000);
+      inputAudioCtxRef.current = inputCtx;
+      if (inputCtx.state === 'suspended') {
+        await inputCtx.resume();
+      }
+
+      const source = inputCtx.createMediaStreamSource(stream);
+      const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
+
+      outputAudioCtxRef.current = createAudioContext(24000);
+      nextStartTimeRef.current = 0;
+
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/live?token=${encodeURIComponent(token)}`;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        setIsConnected(true);
+        setStatus('listening');
+      };
+
+      ws.onmessage = (event: MessageEvent<string>) => {
+        try {
+          const msg = JSON.parse(event.data) as {
+            error?: string;
+            interrupted?: boolean;
+            audio?: string;
+          };
+          if (msg.error) {
+            setErrorMessage(msg.error);
+            setStatus('error');
+            return;
+          }
+          if (msg.interrupted) {
+            stopAllPlayback();
+            setStatus('listening');
+          }
+          if (msg.audio) {
+            playAudioChunk(msg.audio);
+          }
+        } catch (e) {
+          console.warn('WS message parse error:', e);
+        }
+      };
+
+      ws.onerror = () => {
+        setErrorMessage('WebSocket connection error. Verify sign-in and network connectivity.');
+        setStatus('error');
+      };
+
+      ws.onclose = () => {
+        setIsConnected(false);
+        setStatus('idle');
+      };
+
+      processor.onaudioprocess = (e) => {
+        if (isMutedRef.current || ws.readyState !== WebSocket.OPEN) return;
+
+        const inputData = e.inputBuffer.getChannelData(0);
+
+        let sum = 0;
+        for (let i = 0; i < inputData.length; i++) {
+          sum += Math.abs(inputData[i]);
+        }
+        setAudioLevel(Math.min(100, Math.round((sum / inputData.length) * 400)));
+
+        const base64 = floatTo16BitPCMBase64(inputData);
+        ws.send(JSON.stringify({ audio: base64 }));
+      };
+
+      source.connect(processor);
+      processor.connect(inputCtx.destination);
+    } catch (err: unknown) {
+      const errName = err instanceof Error ? err.name : '';
+      const errMsg = err instanceof Error ? err.message : '';
+      setErrorMessage(
+        errName === 'NotAllowedError'
+          ? 'Microphone permission denied. Allow mic access in browser settings.'
+          : errMsg || 'Could not initialize Live API voice session.'
+      );
+      setStatus('error');
+      endVoiceSession();
+    }
   };
 
   useEffect(() => {
     return () => {
       endVoiceSession();
     };
-  }, []);
+  }, [endVoiceSession]);
 
   return (
-    <div className="rounded-3xl border border-zinc-800 bg-zinc-900/60 p-6 sm:p-8 backdrop-blur-sm">
+    <section
+      aria-labelledby="live-voice-heading"
+      className="rounded-3xl border border-zinc-800 bg-zinc-900/60 p-6 sm:p-8 backdrop-blur-sm"
+    >
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border-b border-zinc-800/80 pb-6">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-              <Radio className="h-5 w-5" />
+              <Radio className="h-5 w-5" aria-hidden="true" />
             </div>
-            <h3 className="font-mono text-lg font-bold text-zinc-100">
+            <h2 id="live-voice-heading" className="font-mono text-lg font-bold text-zinc-100">
               Real-Time Voice Assistant
-            </h3>
-            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-400">
-              Live API: gemini-3.1-flash-live-preview
+            </h2>
+            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+              Live API: gemini-3.8-live
             </span>
           </div>
           <p className="mt-1 text-xs text-zinc-400">
@@ -291,10 +311,10 @@ export const LiveVoiceView: React.FC = () => {
         </div>
 
         {/* Live Status Pill */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2" aria-live="polite">
           {isConnected ? (
             <div className="flex items-center gap-2 rounded-full border border-emerald-500/40 bg-emerald-950/40 px-3 py-1 text-xs font-mono text-emerald-300">
-              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
+              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" aria-hidden="true" />
               <span>
                 {status === 'speaking'
                   ? 'AI Speaking...'
@@ -304,18 +324,33 @@ export const LiveVoiceView: React.FC = () => {
               </span>
             </div>
           ) : (
-            <div className="flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-950 px-3 py-1 text-xs font-mono text-zinc-500">
-              <span className="h-2 w-2 rounded-full bg-zinc-600" />
+            <div className="flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-950 px-3 py-1 text-xs font-mono text-zinc-400">
+              <span className="h-2 w-2 rounded-full bg-zinc-500" aria-hidden="true" />
               <span>Standby</span>
             </div>
           )}
         </div>
       </div>
 
+      {!user && (
+        <div className="mt-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-950/20 p-4">
+          <span className="text-xs text-amber-200">
+            Sign in with Google to authenticate your live voice WebSocket session.
+          </span>
+          <button
+            type="button"
+            onClick={() => void signIn()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 font-mono text-xs font-bold text-zinc-950 hover:bg-amber-400 shrink-0"
+          >
+            <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Sign In</span>
+          </button>
+        </div>
+      )}
+
       {/* Main Interactive Stage */}
       <div className="mt-8 flex flex-col items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-950/60 p-8 text-center">
-        {/* Animated Radial Orb */}
-        <div className="relative mb-6 flex items-center justify-center">
+        <div className="relative mb-6 flex items-center justify-center" aria-hidden="true">
           {isConnected && (
             <>
               <div
@@ -337,7 +372,7 @@ export const LiveVoiceView: React.FC = () => {
                 ? status === 'speaking'
                   ? 'border-amber-400 bg-amber-500/20 text-amber-300 shadow-amber-500/20'
                   : 'border-emerald-400 bg-emerald-500/20 text-emerald-300 shadow-emerald-500/20'
-                : 'border-zinc-700 bg-zinc-850 text-zinc-400'
+                : 'border-zinc-700 bg-zinc-900 text-zinc-300'
             }`}
           >
             {status === 'speaking' ? (
@@ -350,23 +385,30 @@ export const LiveVoiceView: React.FC = () => {
           </div>
         </div>
 
-        <h4 className="font-mono text-base font-bold text-zinc-100">
+        <h3 className="font-mono text-base font-bold text-zinc-100">
           {isConnected
             ? status === 'speaking'
               ? 'PERMITTRON is Responding...'
               : 'Speak naturally — Gemini is listening'
             : 'Start Walkie-Talkie Voice Session'}
-        </h4>
+        </h3>
 
         <p className="mt-1.5 max-w-md text-xs text-zinc-400">
           {isConnected
             ? 'Ask questions about permit lead times, parking rules, drone guidelines, or emergency protocols. Interrupt anytime.'
-            : 'Click Connect to start a live spoken audio conversation via WebSocket with low latency.'}
+            : 'Click Connect to start a live spoken audio conversation via authenticated WebSocket.'}
         </p>
 
         {/* Audio Meter */}
         {isConnected && (
-          <div className="mt-6 flex items-center gap-1.5 w-48 h-2 rounded-full bg-zinc-800 overflow-hidden">
+          <div
+            role="meter"
+            aria-label="Microphone input level"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={audioLevel}
+            className="mt-6 flex items-center gap-1.5 w-48 h-2 rounded-full bg-zinc-800 overflow-hidden"
+          >
             <div
               className="h-full bg-gradient-to-r from-emerald-500 to-amber-400 transition-all duration-75"
               style={{ width: `${Math.max(5, audioLevel)}%` }}
@@ -379,25 +421,32 @@ export const LiveVoiceView: React.FC = () => {
           {!isConnected ? (
             <button
               type="button"
-              onClick={startVoiceSession}
+              onClick={() => void startVoiceSession()}
               disabled={status === 'connecting'}
               className="flex items-center gap-2 rounded-2xl bg-emerald-600 px-6 py-3 font-mono text-xs font-bold text-white shadow-lg shadow-emerald-950/50 hover:bg-emerald-500 disabled:opacity-50 transition-all"
             >
-              <PhoneCall className="h-4 w-4" />
-              <span>{status === 'connecting' ? 'Connecting to Live API...' : 'Start Voice Conversation'}</span>
+              <PhoneCall className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {status === 'connecting' ? 'Connecting to Live API...' : 'Start Voice Conversation'}
+              </span>
             </button>
           ) : (
             <>
               <button
                 type="button"
+                aria-pressed={isMuted}
                 onClick={() => setIsMuted((prev) => !prev)}
                 className={`flex items-center gap-2 rounded-2xl border px-4 py-2.5 font-mono text-xs font-semibold transition-colors ${
                   isMuted
                     ? 'border-amber-500 bg-amber-500/20 text-amber-300'
-                    : 'border-zinc-700 bg-zinc-800 text-zinc-300 hover:text-white'
+                    : 'border-zinc-700 bg-zinc-800 text-zinc-200 hover:text-white'
                 }`}
               >
-                {isMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                {isMuted ? (
+                  <MicOff className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Mic className="h-4 w-4" aria-hidden="true" />
+                )}
                 <span>{isMuted ? 'Unmute Mic' : 'Mute Mic'}</span>
               </button>
 
@@ -406,7 +455,7 @@ export const LiveVoiceView: React.FC = () => {
                 onClick={endVoiceSession}
                 className="flex items-center gap-2 rounded-2xl bg-red-600 px-5 py-2.5 font-mono text-xs font-bold text-white shadow-lg shadow-red-950/40 hover:bg-red-500 transition-colors"
               >
-                <PhoneOff className="h-4 w-4" />
+                <PhoneOff className="h-4 w-4" aria-hidden="true" />
                 <span>Disconnect Call</span>
               </button>
             </>
@@ -414,12 +463,15 @@ export const LiveVoiceView: React.FC = () => {
         </div>
 
         {errorMessage && (
-          <div className="mt-6 flex items-center gap-2 rounded-xl border border-red-500/40 bg-red-950/20 px-4 py-2 text-xs text-red-300">
-            <AlertCircle className="h-4 w-4 text-red-400 shrink-0" />
+          <div
+            role="alert"
+            className="mt-6 flex items-center gap-2 rounded-xl border border-red-500/40 bg-red-950/20 px-4 py-2 text-xs text-red-200"
+          >
+            <AlertCircle className="h-4 w-4 text-red-400 shrink-0" aria-hidden="true" />
             <span>{errorMessage}</span>
           </div>
         )}
       </div>
-    </div>
+    </section>
   );
 };

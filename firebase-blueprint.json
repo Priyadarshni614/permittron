@@ -1,62 +1,66 @@
 {
-  "version": "1.0",
+  "version": "1.1",
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated producer/user profile metadata",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "createdAt", "updatedAt"]
+    },
+    "SavedProject": {
+      "title": "SavedProject",
+      "description": "Saved film location feasibility report owned by a single user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "location": { "type": "string" },
+        "jurisdiction": { "type": "string" },
+        "analysisData": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "location", "jurisdiction", "analysisData", "createdAt", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "Multi-turn AI permitting counsel conversation owned by a single user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "modelUsed": { "type": "string" },
+        "messages": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "modelUsed", "messages", "createdAt", "updatedAt"]
+    }
+  },
   "collections": {
     "users": {
-      "rules": {
-        "read": "request.auth != null && request.auth.uid == resource.id",
-        "write": "request.auth != null && request.auth.uid == resource.id"
-      },
-      "schema": {
-        "type": "object",
-        "properties": {
-          "email": { "type": "string" },
-          "displayName": { "type": "string" },
-          "photoURL": { "type": "string" },
-          "createdAt": { "type": "string" }
-        },
-        "required": ["email"]
-      }
+      "path": "/users/{userId}",
+      "entity": "UserProfile",
+      "description": "Private user profiles keyed by Firebase Auth UID"
     },
     "savedProjects": {
-      "rules": {
-        "read": "request.auth != null && resource.data.userId == request.auth.uid",
-        "create": "request.auth != null && request.resource.data.userId == request.auth.uid",
-        "update": "request.auth != null && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid",
-        "delete": "request.auth != null && resource.data.userId == request.auth.uid"
-      },
-      "schema": {
-        "type": "object",
-        "properties": {
-          "userId": { "type": "string" },
-          "title": { "type": "string" },
-          "location": { "type": "string" },
-          "jurisdiction": { "type": "string" },
-          "analysisData": { "type": "object" },
-          "createdAt": { "type": "string" },
-          "updatedAt": { "type": "string" }
-        },
-        "required": ["userId", "title", "location"]
-      }
+      "path": "/savedProjects/{projectId}",
+      "entity": "SavedProject",
+      "description": "User-owned saved feasibility analyses"
     },
     "chatSessions": {
-      "rules": {
-        "read": "request.auth != null && resource.data.userId == request.auth.uid",
-        "create": "request.auth != null && request.resource.data.userId == request.auth.uid",
-        "update": "request.auth != null && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid",
-        "delete": "request.auth != null && resource.data.userId == request.auth.uid"
-      },
-      "schema": {
-        "type": "object",
-        "properties": {
-          "userId": { "type": "string" },
-          "title": { "type": "string" },
-          "modelUsed": { "type": "string" },
-          "messages": { "type": "array" },
-          "createdAt": { "type": "string" },
-          "updatedAt": { "type": "string" }
-        },
-        "required": ["userId", "messages"]
-      }
+      "path": "/chatSessions/{sessionId}",
+      "entity": "ChatSession",
+      "description": "User-owned AI counsel chat sessions"
     }
   }
 }

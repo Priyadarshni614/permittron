@@ -1,18 +1,27 @@
 import { Parallel } from 'parallel-web';
 import { ParallelSearchResultItem } from '../types.js';
+import { ExternalServiceError } from '../middleware/errorHandler.js';
+import { TtlCache, withTimeout } from '../utils/concurrency.js';
+import { extractDomain, isOfficialSourceUrl, sanitizeHttpUrl } from '../utils/url.js';
+import { logger } from '../utils/logger.js';
 
 let parallelClient: Parallel | null = null;
+
+// 15-minute TTL cache for repeatable regulatory web queries
+export const parallelSearchCache = new TtlCache<ParallelSearchResultItem[]>(15 * 60 * 1000, 200);
 
 export function getParallelClient(): Parallel {
   const apiKey = process.env.PARALLEL_API_KEY;
   if (!apiKey || apiKey === 'MY_PARALLEL_API_KEY') {
-    throw new Error('PARALLEL_API_KEY environment variable is not configured. Please set your PARALLEL_API_KEY in Settings > Secrets.');
+    throw new ExternalServiceError(
+      'parallel',
+      'Parallel Web Search integration is not configured on the server.',
+      503
+    );
   }
 
   if (!parallelClient) {
-    parallelClient = new Parallel({
-      apiKey,
-    });
+    parallelClient = new Parallel({ apiKey });
   }
 
   return parallelClient;
@@ -23,57 +32,104 @@ export function isParallelConfigured(): boolean {
   return Boolean(apiKey && apiKey !== 'MY_PARALLEL_API_KEY');
 }
 
+interface RawParallelResult {
+  url?: string;
+  title?: string | null;
+  excerpts?: string[] | null;
+  publish_date?: string | null;
+}
+
 /**
- * Executes a live targeted search via the official Parallel Web Search API.
- * Returns normalized items with real URLs, snippets, and domains.
+ * Executes a live targeted search via the official Parallel Web Search API with caching,
+ * strict timeout, retries, URL sanitization, and official source prioritization.
  */
 export async function searchProductionRequirements(
   query: string,
-  options: { maxResults?: number } = {}
+  options: { maxResults?: number; timeoutMs?: number; skipCache?: boolean } = {}
 ): Promise<ParallelSearchResultItem[]> {
-  const client = getParallelClient();
   const maxResults = options.maxResults ?? 6;
+  const timeoutMs = options.timeoutMs ?? 12_000;
+  const cacheKey = `${query.trim().toLowerCase()}::${maxResults}`;
 
-  try {
-    const searchResponse = await client.search({
-      search_queries: [query],
-      mode: 'fast',
-      advanced_settings: {
-        max_results: maxResults,
-      },
-    });
+  if (!options.skipCache) {
+    const cached = parallelSearchCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  }
 
-    const items: ParallelSearchResultItem[] = [];
+  const client = getParallelClient();
+  let lastError: unknown = null;
 
-    if (searchResponse && Array.isArray(searchResponse.results)) {
-      for (const res of searchResponse.results) {
-        if (!res.url) continue;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const searchResponse = await withTimeout(
+        client.search({
+          search_queries: [query],
+          mode: 'fast',
+          advanced_settings: {
+            max_results: maxResults,
+          },
+        }),
+        timeoutMs,
+        `Parallel search (${query.slice(0, 60)})`
+      );
 
-        let domain = '';
-        try {
-          const parsed = new URL(res.url);
-          domain = parsed.hostname.replace(/^www\./, '');
-        } catch {
-          domain = res.url;
-        }
+      const items: ParallelSearchResultItem[] = [];
+      const results = (searchResponse?.results || []) as RawParallelResult[];
 
+      for (const res of results) {
+        const safeUrl = sanitizeHttpUrl(res.url);
+        if (!safeUrl) continue;
+
+        const domain = extractDomain(safeUrl) || 'unknown-source';
         const snippet = Array.isArray(res.excerpts)
-          ? res.excerpts.filter(Boolean).join(' ... ')
+          ? res.excerpts.filter(Boolean).join(' ... ').slice(0, 1000)
           : '';
+        const publishedDate =
+          typeof res.publish_date === 'string' && res.publish_date.trim()
+            ? res.publish_date.trim()
+            : undefined;
 
         items.push({
           query,
-          title: res.title || domain || 'Filming Authority / Permit Source',
-          url: res.url,
-          snippet: snippet.slice(0, 1000),
+          title: res.title?.trim() || domain || 'Filming Authority / Permit Source',
+          url: safeUrl,
+          snippet,
           source: domain,
+          ...(publishedDate ? { published_date: publishedDate } : {}),
+          is_official_source: isOfficialSourceUrl(safeUrl),
         });
       }
-    }
 
-    return items;
-  } catch (error: any) {
-    console.warn(`Parallel Search notice for query "${query}":`, error?.message || error);
-    throw new Error(`Parallel Web Search API error: ${error?.message || 'Search request failed'}`);
+      // Prioritize official government / municipal / film commission sources first
+      items.sort((a, b) => Number(Boolean(b.is_official_source)) - Number(Boolean(a.is_official_source)));
+
+      if (!options.skipCache) {
+        parallelSearchCache.set(cacheKey, items);
+      }
+
+      return items;
+    } catch (err) {
+      lastError = err;
+      logger.warn('Parallel search attempt failed', {
+        query,
+        attempt: attempt + 1,
+        error: err instanceof Error ? err : new Error(String(err)),
+      });
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
   }
+
+  if (lastError instanceof ExternalServiceError) {
+    throw lastError;
+  }
+
+  throw new ExternalServiceError(
+    'parallel',
+    'Parallel Web Search request failed or timed out.',
+    502
+  );
 }

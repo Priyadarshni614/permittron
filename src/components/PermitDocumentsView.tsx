@@ -1,8 +1,5 @@
 import React, { useState } from 'react';
-import {
-  PermitDocumentPackage,
-  GeneratedDocument,
-} from '../types';
+import { PermitDocumentPackage } from '../types.js';
 import {
   FileText,
   CheckSquare,
@@ -17,6 +14,7 @@ import {
   Bell,
   Sparkles,
 } from 'lucide-react';
+import { ProvenanceBadge } from './ProvenanceBadge.js';
 
 interface PermitDocumentsViewProps {
   documentPackage: PermitDocumentPackage;
@@ -60,7 +58,7 @@ export const PermitDocumentsView: React.FC<PermitDocumentsViewProps> = ({
       .map((s) => `${s.heading}\n${s.content}`)
       .join('\n\n')}`;
 
-    navigator.clipboard.writeText(formatted);
+    void navigator.clipboard.writeText(formatted);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -70,7 +68,7 @@ export const PermitDocumentsView: React.FC<PermitDocumentsViewProps> = ({
   };
 
   const handleDownloadAll = () => {
-    const fullPackage = `# MUNICIPAL FILM PERMIT APPLICATION PACKAGE
+    const fullPackage = `# DRAFT FILM PERMIT FILING PACKAGE (TEMPLATE)
 Location: ${locationName}
 Target Shoot Date: ${shootDate}
 Generated: ${new Date().toLocaleDateString()}
@@ -93,7 +91,7 @@ ${doc.sections.map((s) => `### ${s.heading}\n${s.content}`).join('\n\n')}
 ${checklist
   .map(
     (c) =>
-      `[${c.completed ? 'X' : ' '}] ${c.task} (Agency: ${c.agency} | Due: ${c.dueDaysBeforeShoot} days prior)`
+      `[${c.completed ? 'X' : ' '}] ${c.task} (Agency: ${c.agency} | Due: ${c.dueDaysBeforeShoot} business days prior)`
   )
   .join('\n')}
 `;
@@ -109,6 +107,7 @@ ${checklist
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -116,71 +115,83 @@ ${checklist
       {/* Action Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <div className="flex items-center gap-2">
-            <FileText className="h-4 w-4 text-amber-400" />
+          <div className="flex flex-wrap items-center gap-2">
+            <FileText className="h-4 w-4 text-amber-400" aria-hidden="true" />
             <h2 className="font-mono text-base font-bold text-white uppercase tracking-wide">
-              Official Permit Paperwork &amp; COI Package
+              Draft Permit Paperwork &amp; COI Templates
             </h2>
+            <ProvenanceBadge status="AI_SYNTHESIS" compact />
           </div>
           <p className="mt-1 text-xs text-zinc-400">
-            Jurisdiction-formatted application forms, insurance endorsements, and emergency plans ready for submission.
+            Structured draft riders, COI certificate specifications, and compliance checklists — fill bracketed production placeholders before official agency submission.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleCopyDoc}
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/90 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-700 hover:text-white"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-            {copied ? 'Copied' : 'Copy Text'}
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>{copied ? 'Copied' : 'Copy Text'}</span>
           </button>
           <button
             type="button"
             onClick={handlePrint}
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/90 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-700 hover:text-white"
           >
-            <Printer className="h-3.5 w-3.5 text-blue-400" />
-            Print Form
+            <Printer className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+            <span>Print Form</span>
           </button>
           <button
             type="button"
             onClick={handleDownloadAll}
             className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-zinc-950 shadow transition-colors hover:bg-amber-400"
           >
-            <Download className="h-3.5 w-3.5" />
-            Download Complete Filing Package
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Download Complete Filing Package</span>
           </button>
         </div>
       </div>
 
       {/* Document Selector Tabs */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div
+        role="tablist"
+        aria-label="Draft permit documents"
+        className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+      >
         {documentPackage.documents.map((doc) => {
-          const isSelected = doc.id === selectedDocId;
+          const isSelected = doc.id === (currentDoc?.id || selectedDocId);
           const Icon = DOC_TYPE_ICONS[doc.documentType] || FileText;
 
           return (
             <button
               key={doc.id}
+              id={`tab-${doc.id}`}
               type="button"
+              role="tab"
+              aria-selected={isSelected}
+              aria-controls={`panel-${doc.id}`}
               onClick={() => setSelectedDocId(doc.id)}
               className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
                 isSelected
                   ? 'border-amber-500 bg-amber-500/10 shadow-sm'
-                  : 'border-zinc-800 bg-zinc-900/70 hover:border-zinc-700 hover:bg-zinc-850'
+                  : 'border-zinc-800 bg-zinc-900/70 hover:border-zinc-700 hover:bg-zinc-800/60'
               }`}
             >
               <div className="flex items-center gap-2">
                 <Icon
-                  className={`h-4 w-4 ${
-                    isSelected ? 'text-amber-400' : 'text-zinc-400'
-                  }`}
+                  className={`h-4 w-4 ${isSelected ? 'text-amber-400' : 'text-zinc-400'}`}
+                  aria-hidden="true"
                 />
                 <span
                   className={`text-[11px] font-mono uppercase tracking-wider ${
-                    isSelected ? 'text-amber-300 font-bold' : 'text-zinc-500'
+                    isSelected ? 'text-amber-300 font-bold' : 'text-zinc-400'
                   }`}
                 >
                   {doc.documentType.replace('_', ' ')}
@@ -188,7 +199,7 @@ ${checklist
               </div>
               <span
                 className={`mt-2 line-clamp-1 text-xs font-medium ${
-                  isSelected ? 'text-white' : 'text-zinc-300'
+                  isSelected ? 'text-white' : 'text-zinc-200'
                 }`}
               >
                 {doc.title}
@@ -202,16 +213,21 @@ ${checklist
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         {/* Document Content (2 cols) */}
         {currentDoc && (
-          <div className="lg:col-span-2 rounded-xl border border-zinc-800 bg-zinc-900/80 p-6 shadow-inner">
-            <div className="flex items-start justify-between border-b border-zinc-800 pb-4">
+          <div
+            id={`panel-${currentDoc.id}`}
+            role="tabpanel"
+            aria-labelledby={`tab-${currentDoc.id}`}
+            className="lg:col-span-2 rounded-xl border border-zinc-800 bg-zinc-900/80 p-6 shadow-inner"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-zinc-800 pb-4">
               <div>
-                <span className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] font-mono text-zinc-400">
-                  OFFICIAL SUBMISSION RIDER
+                <span className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] font-mono text-zinc-300">
+                  DRAFT SUBMISSION TEMPLATE
                 </span>
                 <h3 className="mt-2 text-lg font-bold text-white">{currentDoc.title}</h3>
                 <p className="mt-1 text-xs text-zinc-400">{currentDoc.summary}</p>
               </div>
-              <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs font-mono text-zinc-400">
+              <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs font-mono text-zinc-300 shrink-0">
                 DATE: {currentDoc.generatedDate}
               </span>
             </div>
@@ -236,58 +252,61 @@ ${checklist
         <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-6 shadow-sm">
           <div className="flex items-center justify-between border-b border-zinc-800 pb-4">
             <div className="flex items-center gap-2">
-              <CheckSquare className="h-4 w-4 text-emerald-400" />
+              <CheckSquare className="h-4 w-4 text-emerald-400" aria-hidden="true" />
               <h3 className="font-mono text-sm font-bold text-zinc-100 uppercase">
                 Filing Checklist
               </h3>
             </div>
-            <span className="text-xs font-mono text-zinc-400">
+            <span className="text-xs font-mono text-zinc-300">
               {checklist.filter((c) => c.completed).length}/{checklist.length} Done
             </span>
           </div>
 
-          <div className="mt-4 space-y-3">
+          <div className="mt-4 space-y-3" role="group" aria-label="Filing compliance checklist">
             {checklist.map((item) => (
-              <div
+              <button
                 key={item.id}
+                type="button"
+                role="checkbox"
+                aria-checked={item.completed}
                 onClick={() => toggleChecklist(item.id)}
-                className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors ${
+                className={`flex w-full cursor-pointer items-start gap-3 rounded-xl border p-3 text-left transition-colors ${
                   item.completed
                     ? 'border-emerald-500/30 bg-emerald-950/15 text-zinc-400'
                     : 'border-zinc-800 bg-zinc-950/60 text-zinc-200 hover:border-zinc-700'
                 }`}
               >
-                <div className="mt-0.5">
+                <div className="mt-0.5 shrink-0" aria-hidden="true">
                   {item.completed ? (
                     <CheckSquare className="h-4 w-4 text-emerald-400" />
                   ) : (
-                    <Square className="h-4 w-4 text-zinc-500" />
+                    <Square className="h-4 w-4 text-zinc-400" />
                   )}
                 </div>
-                <div className="flex-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-mono text-amber-400">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-mono text-amber-400 truncate">
                       {item.agency}
                     </span>
-                    <span className="flex items-center gap-1 text-[10px] font-mono text-zinc-400">
-                      <Calendar className="h-3 w-3" />
-                      {item.dueDaysBeforeShoot}d before shoot
+                    <span className="flex items-center gap-1 text-[10px] font-mono text-zinc-400 shrink-0">
+                      <Calendar className="h-3 w-3" aria-hidden="true" />
+                      {item.dueDaysBeforeShoot} bus. days prior
                     </span>
                   </div>
                   <p
                     className={`mt-1 text-xs font-medium ${
-                      item.completed ? 'line-through text-zinc-500' : 'text-zinc-200'
+                      item.completed ? 'line-through text-zinc-400' : 'text-zinc-200'
                     }`}
                   >
                     {item.task}
                   </p>
                 </div>
-              </div>
+              </button>
             ))}
           </div>
 
-          <div className="mt-6 rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-400">
-            <span className="font-semibold text-zinc-200">Compliance Tip:</span> Deliver insurance endorsements and police staffing requests before scheduling call times to avoid late intake penalties.
+          <div className="mt-6 rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300">
+            <span className="font-semibold text-zinc-100">Compliance Tip:</span> Deliver insurance endorsements and police staffing requests before scheduling call times to avoid late intake penalties.
           </div>
         </div>
       </div>

@@ -6,6 +6,12 @@ export type ShootType =
   | 'Short Film'
   | 'Still Photography';
 
+export type VerificationStatus =
+  | 'VERIFIED_SOURCE'
+  | 'AI_SYNTHESIS'
+  | 'ESTIMATE'
+  | 'UNCONFIRMED';
+
 export interface ProductionRequirements {
   dayShoot: boolean;
   nightShoot: boolean;
@@ -25,6 +31,7 @@ export interface ProductionInput {
   crewSize: number;
   shootType: ShootType;
   requirements: ProductionRequirements;
+  holidays?: string[];
 }
 
 export interface ParallelSearchResultItem {
@@ -33,6 +40,8 @@ export interface ParallelSearchResultItem {
   url: string;
   snippet: string;
   source: string;
+  published_date?: string;
+  is_official_source?: boolean;
 }
 
 export interface LocationInfo {
@@ -45,13 +54,27 @@ export interface LocationInfo {
   jurisdictions: string[];
   special_areas: string[];
   protected_areas: string[];
+  coordinates?: {
+    lat: number;
+    lng: number;
+  };
+  verification_status?: VerificationStatus;
 }
+
+export type JurisdictionLevel =
+  | 'City'
+  | 'County'
+  | 'State'
+  | 'Federal'
+  | 'Special District'
+  | 'Park District';
 
 export interface JurisdictionItem {
   name: string;
-  level: 'City' | 'County' | 'State' | 'Federal' | 'Special District' | 'Park District';
+  level: JurisdictionLevel;
   authority: string;
   website?: string;
+  is_official_source?: boolean;
 }
 
 export type PermitStatus = 'ON_TIME' | 'AT_RISK' | 'TOO_LATE' | 'NEEDS_CONFIRMATION';
@@ -65,6 +88,9 @@ export interface PermitItem {
   required_documents: string[];
   application_url?: string;
   source_url: string;
+  source_date?: string;
+  is_official_source?: boolean;
+  verification_status?: VerificationStatus;
   evidence: string;
   status?: PermitStatus;
   recommended_submission_date?: string;
@@ -74,13 +100,25 @@ export interface PermitItem {
 
 export type RestrictionLevel = 'PERMITTED' | 'RESTRICTED' | 'PROHIBITED' | 'REQUIRES_PERMIT';
 
+export type RegulationCategory =
+  | 'night_shooting'
+  | 'drone'
+  | 'road_closure'
+  | 'noise'
+  | 'public_space'
+  | 'special_effects'
+  | 'environmental';
+
 export interface RegulationItem {
-  category: 'night_shooting' | 'drone' | 'road_closure' | 'noise' | 'public_space' | 'special_effects' | 'environmental';
+  category: RegulationCategory;
   title: string;
   rule: string;
   restriction_level: RestrictionLevel;
   evidence: string;
   source_url: string;
+  source_date?: string;
+  is_official_source?: boolean;
+  verification_status?: VerificationStatus;
 }
 
 export interface InsuranceItem {
@@ -89,6 +127,9 @@ export interface InsuranceItem {
   additional_insured_entity: string;
   notes: string;
   source_url: string;
+  source_date?: string;
+  is_official_source?: boolean;
+  verification_status?: VerificationStatus;
 }
 
 export interface TimelineEntry {
@@ -98,6 +139,9 @@ export interface TimelineEntry {
   current_date: string;
   shoot_date: string;
   days_available: number;
+  calendar_days_available?: number;
+  business_days_used?: boolean;
+  holidays_excluded?: number;
   processing_days: number | null;
   recommended_submission_date: string;
   expected_completion_date: string;
@@ -149,6 +193,8 @@ export interface AlternativeLocationItem {
   key_differences: string[];
   restrictions: string[];
   source_url: string;
+  is_official_source?: boolean;
+  verification_status?: VerificationStatus;
   is_recommended?: boolean;
 }
 
@@ -181,6 +227,7 @@ export interface FeeEstimate {
   estimated_total_max: number;
   notes: string;
   cost_saving_recommendations: string[];
+  verification_status?: VerificationStatus;
 }
 
 export interface MapPointOfInterest {
@@ -222,6 +269,7 @@ export interface MappingData {
     emergencyPhone: string;
     address: string;
   };
+  verification_status?: VerificationStatus;
 }
 
 export interface GeneratedDocumentSection {
@@ -271,9 +319,17 @@ export interface AnalysisResponse {
   fee_estimate?: FeeEstimate;
   mapping_data?: MappingData;
   document_package?: PermitDocumentPackage;
+  warnings?: string[];
+  source_summary?: {
+    total_sources: number;
+    official_sources: number;
+    verified_items: number;
+    ai_synthesized_items: number;
+    unconfirmed_items: number;
+  };
 }
 
 export interface LiveStreamEvent {
   type: 'step' | 'query_dispatched' | 'source_found' | 'warning' | 'complete' | 'error';
-  data: any;
+  data: Record<string, unknown>;
 }

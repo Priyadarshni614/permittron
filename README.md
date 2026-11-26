@@ -1,523 +1,90 @@
-# 🎬 PERMITTRON
+# PERMITTRON — AI Film Production Feasibility & Permitting Engine
 
-### AI-Powered Film Production Feasibility & Permitting Intelligence
+PERMITTRON helps filmmakers, line producers, and location scouts determine whether a filming location is legally, logistically, and temporally shootable before committing production resources.
 
-PERMITTRON is an agentic AI platform designed to help filmmakers, producers, and location scouts determine whether a filming location is legally, logistically, and temporally feasible before committing production resources.
-
-The platform combines **Google Gemini**, **Google Maps grounding**, **Firebase / Cloud Firestore**, and the **Parallel Search API** to research film regulations, identify permitting risks, calculate production feasibility, generate production documents, and assist location scouts through an AI-powered workflow.
-
-Built for the **Agentic Cinema: The Blockbuster Hackathon — Parallel Track**.
+It combines **Google Gemini** (`@google/genai`), **Parallel Web Search** (`parallel-web`), **Google Maps Grounding**, **Firebase Authentication**, and **Cloud Firestore** inside a hybrid architecture: live web search retrieves municipal and film-office rules, Gemini synthesizes structured requirements validated with Zod, and deterministic TypeScript engines calculate business-day deadlines and feasibility scores.
 
 ---
 
-## 🌐 Live Demo
+## Key Capabilities
 
-**PERMITTRON:**  
-https://permittron.ai.studio
-
----
-
-## 🎯 The Problem
-
-Film permitting information is fragmented across municipal websites, film commissions, park authorities, police departments, transportation agencies, and other government sources.
-
-A filmmaker may find the perfect location only to later discover:
-
-- Permit processing times exceed the available production window
-- Additional insurance coverage is required
-- Drone operations require additional authorization
-- Night filming is restricted
-- Community notification is required
-- Multiple agencies have jurisdiction over the same location
-
-Independent filmmakers often lack dedicated legal and location-management teams to research these requirements.
-
-PERMITTRON turns this fragmented information into actionable production intelligence.
+- **Official-Source Research & Provenance Tracking**: Searches municipal film commissions, park authorities, and aviation portals via Parallel Web Search with bounded concurrency (`mapWithConcurrency`). Every extracted requirement carries an explicit provenance tag (`VERIFIED_SOURCE`, `AI_SYNTHESIS`, `ESTIMATE`, or `UNCONFIRMED`), source URL, and publication date when available.
+- **Business-Day Timeline Engine**: Computes permit filing windows in business days excluding weekends, US federal municipal holidays (with observed weekend shifts), and user-configurable holidays. Never guesses unstated lead times (`NEEDS_CONFIRMATION` when `processing_days` is `null`).
+- **Deterministic Feasibility Scoring**: Evaluates 0–100 readiness across Timeline (45%), Permits (25%), Regulations (20%), and Insurance (10%), identifying the primary blocker and actionable mitigations.
+- **Alternative Locations, Fee Modeling & GIS Mapping**: Recommends faster nearby locations when a shoot is at risk or infeasible, calculates transparent modeled fee estimates, renders Leaflet tactical maps (hospital, staging, airspace), and generates submission-ready document templates.
+- **Multimodal AI Scouting**: Includes Google Maps Grounding, multi-turn permitting counsel chat (`gemini-4-hydrogen`, `gemini-3.1-flash-lite`, `gemini-3.1-pro-preview`), location audio memo transcription (`gemini-3.5-transcribe`), and authenticated real-time Live Voice assistance (`gemini-3.8-live`).
 
 ---
 
-## 💡 What PERMITTRON Does
+## Architecture & Documentation
 
-PERMITTRON analyzes a proposed filming location and production requirements to help answer one critical question:
+Detailed technical documentation is maintained under [`docs/`](./docs):
 
-> **Can we actually shoot here?**
-
-The platform provides:
-
-### 🔎 Regulatory Research
-
-PERMITTRON uses the **Parallel Search API at runtime** to search for relevant municipal regulations, film commission information, permit requirements, and other production-related sources.
-
-### 🧠 Gemini-Powered Analysis
-
-Google Gemini processes the retrieved information and converts fragmented regulatory information into structured production intelligence.
-
-The system can identify:
-
-- Relevant jurisdictions
-- Permit requirements
-- Processing timelines
-- Production restrictions
-- Insurance requirements
-- Potential blockers
-
-### 📊 Feasibility Scoring
-
-PERMITTRON generates a **0–100 production feasibility score** based on major risk categories such as:
-
-- Timeline
-- Permits
-- Regulations
-- Insurance
-
-Critical calculations are handled using deterministic application logic rather than relying entirely on LLM-generated calculations.
-
-### 📅 Timeline Analysis
-
-The application evaluates production dates against permit-processing requirements to identify:
-
-- Filing deadlines
-- Timeline risks
-- Insufficient preparation windows
-- Potential production blockers
-
-### 📄 Production Document Generation
-
-PERMITTRON uses Gemini to assist with generating production-related documents and structured guidance based on the analyzed requirements.
-
-### 🗺️ Location Intelligence
-
-Google Maps grounding and interactive mapping provide additional geographic context for production planning.
-
-### 🎙️ AI Scouting
-
-PERMITTRON integrates Gemini-powered multimodal capabilities to support more natural interaction during the location-scouting workflow.
-
-### 🔐 Saved Production Projects
-
-Firebase Authentication and Cloud Firestore allow users to authenticate and persist project information.
+- [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — Hybrid multi-agent pipeline, bounded concurrency, TTL caching, and provenance model.
+- [`docs/SECURITY.md`](./docs/SECURITY.md) — Firebase ID token verification, WebSocket origin & token validation, rate limiting, CORS, payload validation, and Firestore ownership rules.
+- [`docs/API.md`](./docs/API.md) — Endpoint reference, Zod schemas, SSE stream events, and error codes.
 
 ---
 
-# 🏗️ Architecture
+## Quick Start
 
-```text
-                         ┌─────────────────────┐
-                         │      Filmmaker      │
-                         └──────────┬──────────┘
-                                    │
-                                    ▼
-                         ┌─────────────────────┐
-                         │  PERMITTRON Web UI  │
-                         │ React + TypeScript  │
-                         └──────────┬──────────┘
-                                    │
-                                    ▼
-                         ┌─────────────────────┐
-                         │ Node.js / Express   │
-                         │      Backend        │
-                         └──────┬────────┬─────┘
-                                │        │
-                   ┌────────────┘        └────────────┐
-                   ▼                                  ▼
-        ┌─────────────────────┐            ┌─────────────────────┐
-        │   Parallel Search   │            │    Google Gemini    │
-        │       API           │            │  @google/genai SDK  │
-        └──────────┬──────────┘            └──────────┬──────────┘
-                   │                                  │
-                   ▼                                  ▼
-        Municipal / regulatory              Regulatory synthesis
-        web research                        AI reasoning
-                                            document generation
-                                            multimodal interaction
-                                                    │
-                                                    ▼
-                                         ┌─────────────────────┐
-                                         │ Google Maps         │
-                                         │ Grounding           │
-                                         └─────────────────────┘
+### Prerequisites
 
-                         ┌─────────────────────┐
-                         │ Firebase /         │
-                         │ Cloud Firestore    │
-                         │ Authentication     │
-                         └─────────────────────┘
-```
+- Node.js 20+ and npm
+- Google Gemini API key (`GEMINI_API_KEY`)
+- Parallel Web Search API key (`PARALLEL_API_KEY`)
+- Firebase project config (`firebase-applet-config.json`)
 
----
-
-# 🤖 Google Technology Integration
-
-PERMITTRON actively uses Google's AI technology at runtime.
-
-## Google GenAI SDK
-
-The backend uses the official Google GenAI SDK:
-
-```ts
-import { GoogleGenAI } from "@google/genai";
-```
-
-Gemini is called from the application backend for AI-powered analysis and generation.
-
-For example:
-
-```ts
-client.models.generateContent(...)
-```
-
-Gemini is used for tasks including:
-
-- Regulatory information synthesis
-- Production feasibility analysis
-- Structured information extraction
-- Production document generation
-- Conversational assistance
-- Multimodal scouting workflows
-
-PERMITTRON does not simply mention Gemini in this README — the Google GenAI SDK is imported and called directly by the application's runtime code.
-
----
-
-## 🗺️ Google Maps Grounding
-
-PERMITTRON also uses Google Maps grounding through Gemini for location-aware research.
-
-The backend configures the Google Maps tool:
-
-```ts
-tools: [{ googleMaps: {} }]
-```
-
-This provides geographic context for location and production planning.
-
----
-
-## 🔥 Firebase & Cloud Firestore
-
-PERMITTRON uses Firebase services for application functionality including:
-
-- User authentication
-- Saved projects
-- Persistent production data
-- Saved application sessions
-
-Cloud Firestore operations are performed directly by the application at runtime.
-
----
-
-# ⚡ Parallel Integration
-
-PERMITTRON was built for the **Parallel Partner Track**.
-
-The application actively uses the **Parallel Search API at runtime** through the official `parallel-web` SDK.
-
-## Parallel SDK
-
-The backend imports Parallel:
-
-```ts
-import { Parallel } from "parallel-web";
-```
-
-The application initializes the Parallel client using the configured API key and performs searches through:
-
-```ts
-await client.search(...)
-```
-
-Parallel is used to retrieve relevant web information for the production-permitting research workflow.
-
-### Why Parallel?
-
-Film regulations are distributed across many sources.
-
-A production may need information from:
-
-- Municipal websites
-- Film commissions
-- Park authorities
-- Government agencies
-- Transportation authorities
-- Public regulatory documents
-
-Parallel allows PERMITTRON to retrieve relevant information before Gemini transforms the research into structured production intelligence.
-
-The core workflow is:
-
-```text
-Production Request
-        ↓
-Parallel Search API
-        ↓
-Relevant Regulatory Sources
-        ↓
-Google Gemini
-        ↓
-Structured Requirement Extraction
-        ↓
-Deterministic Validation
-        ↓
-Feasibility Score + Blockers + Actions
-```
-
-Parallel is therefore part of PERMITTRON's runtime research pipeline rather than being used only during development.
-
----
-
-# 🧮 Deterministic Feasibility Engine
-
-PERMITTRON follows a hybrid AI architecture.
-
-Generative AI is used for understanding regulatory information, while deterministic application logic handles calculations where consistency is critical.
-
-The conceptual feasibility model is:
-
-```text
-Feasibility Score =
-100
-- Timeline Risk
-- Permit Risk
-- Regulation Risk
-- Insurance Risk
-```
-
-This architecture reduces dependence on an LLM for critical calculations such as date comparisons and production deadlines.
-
----
-
-# 🛠️ Technology Stack
-
-## Frontend
-
-- React
-- TypeScript
-- Tailwind CSS
-- Motion
-- Leaflet
-
-## Backend
-
-- Node.js
-- Express
-- TypeScript
-- esbuild
-
-## Google Technologies
-
-- Google Gemini
-- `@google/genai`
-- Google Maps grounding
-- Firebase Authentication
-- Cloud Firestore
-
-## Partner Technology
-
-- Parallel Search API
-- `parallel-web`
-
----
-
-# 🚀 Running PERMITTRON Locally
-
-## Prerequisites
-
-Make sure you have:
-
-- Node.js installed
-- npm installed
-- A Google Gemini API key
-- A Parallel API key
-- Firebase configuration for the application
-
----
-
-## 1. Clone the Repository
-
-```bash
-git clone YOUR_GITHUB_REPOSITORY_URL
-cd permittron
-```
-
-Replace `YOUR_GITHUB_REPOSITORY_URL` with the URL of this repository.
-
----
-
-## 2. Install Dependencies
+### 1. Install Dependencies
 
 ```bash
 npm install
 ```
 
----
+### 2. Configure Environment Variables
 
-## 3. Configure Environment Variables
-
-Create a `.env` file in the project root.
+Copy `.env.example` to `.env` and populate your server-side credentials (never commit `.env`):
 
 ```env
-GEMINI_API_KEY=your_google_gemini_api_key
+GEMINI_API_KEY=your_gemini_api_key
 PARALLEL_API_KEY=your_parallel_api_key
+ALLOWED_ORIGINS=http://localhost:3000
+PORT=3000
 ```
 
-If your local Firebase configuration requires additional environment variables, configure them according to the Firebase configuration used by the application.
-
-> **Never commit real API keys or secrets to the repository.**
-
----
-
-## 4. Start the Application
+### 3. Run Development Server
 
 ```bash
 npm run dev
 ```
 
-Open the local URL displayed in the terminal.
+The Express API server and Vite dev middleware run together on port `3000`.
 
 ---
 
-# 🔑 Required API Keys
+## Verification, Linting & Testing
 
-### Google Gemini
+PERMITTRON includes a full automated Vitest + Supertest suite covering business-day math, timeline & feasibility engines, permit provenance extraction, API auth/validation/CORS/rate limiting, WebSocket authentication, AI/Search failure isolation, and Firestore security rules—without making paid API calls.
 
-A Gemini API key is required for Gemini-powered functionality.
+```bash
+# Run TypeScript typechecking
+npm run lint
 
-### Parallel
+# Run automated unit & API integration tests (mocked AI/Search)
+npm test
 
-A Parallel API key is required for regulatory web research through the Parallel Search API.
+# Validate Firestore security rules with @firebase/eslint-plugin-security-rules
+npx eslint firestore.rules
 
-Both integrations are used by the application's runtime code.
-
----
-
-# 📁 Project Structure
-
-The repository contains the frontend, backend, AI integrations, search integration, Firebase integration, application assets, and configuration required to run PERMITTRON.
-
-Major components include:
-
-```text
-PERMITTRON
-│
-├── Frontend
-│   ├── React
-│   ├── TypeScript
-│   └── Interactive mapping/UI
-│
-├── Backend
-│   ├── Node.js
-│   ├── Express
-│   ├── Gemini integration
-│   └── Parallel integration
-│
-├── Firebase
-│   ├── Authentication
-│   └── Cloud Firestore
-│
-└── Configuration
-    ├── package.json
-    └── environment configuration
+# Build production bundle
+npm run build
 ```
 
 ---
 
-# 🔒 Security
+## Security Highlights
 
-API secrets are supplied through environment variables and should never be committed to source control.
-
-Before running the project, configure:
-
-```env
-GEMINI_API_KEY=...
-PARALLEL_API_KEY=...
-```
-
-Do not commit your `.env` file.
-
----
-
-# 🧩 Hackathon Integration Summary
-
-| Requirement | PERMITTRON Implementation |
-|---|---|
-| Web application | React + TypeScript |
-| Google AI | Google Gemini |
-| Google SDK | `@google/genai` |
-| Google Maps | Gemini Google Maps grounding |
-| Authentication | Firebase Authentication |
-| Database | Cloud Firestore |
-| Partner Track | Parallel |
-| Partner SDK | `parallel-web` |
-| Partner runtime integration | Parallel Search API |
-| Backend | Node.js + Express |
-| Hosted demo | https://permittron.ai.studio |
-
----
-
-# 🧠 What We Learned
-
-Building PERMITTRON reinforced several important lessons.
-
-### Hybrid AI Is More Reliable
-
-LLMs are powerful for interpreting complex information, but deterministic algorithms are better suited for critical calculations such as deadlines and numerical risk calculations.
-
-### Agentic Search Can Transform Public Information
-
-Film regulations are public but highly fragmented. Combining Parallel's search capabilities with Gemini allows PERMITTRON to transform scattered information into structured production intelligence.
-
-### AI Should Produce Actions, Not Just Answers
-
-PERMITTRON is designed around the workflow:
-
-```text
-Research
-   ↓
-Understand
-   ↓
-Detect Risk
-   ↓
-Calculate
-   ↓
-Recommend
-   ↓
-Act
-```
-
-The goal is not simply to summarize regulations but to help production teams decide what to do next.
-
----
-
-# 🔮 What's Next
-
-Future development of PERMITTRON could include:
-
-- Direct municipal permit filing
-- Expanded regulatory coverage
-- Drone and airspace intelligence
-- Real-time regulatory monitoring
-- Production budget risk forecasting
-- Collaborative production dossiers
-- Additional cities and countries
-
----
-
-# 🎬 Our Vision
-
-PERMITTRON aims to turn fragmented production regulations into actionable intelligence.
-
-Instead of spending hours navigating government portals, permit documents, insurance requirements, and production restrictions, filmmakers should be able to start with one question:
-
-> **Can we actually shoot here?**
-
----
-
-## Built for Agentic Cinema: The Blockbuster Hackathon
-
-**Track:** Parallel
-
-**Google:** Gemini / Google GenAI / Firebase / Google Maps Grounding
-
-**Partner:** Parallel Search API
-
-**Live Demo:** https://permittron.ai.studio
+- All `/api/*` AI and permitting routes (except public `GET /api/health`) verify Firebase ID tokens via `firebase-admin/auth`.
+- Live Voice WebSocket upgrades (`/live`) verify both allowed `Origin` headers and Firebase ID tokens, enforcing idle and max-session timeouts plus message rate limits.
+- Incoming payloads are validated with strict Zod schemas and route-scoped Express body size limits (`256KB` default, `10MB` for audio uploads).
+- Cloud Firestore rules (`firestore.rules`) deny access by default, enforce verified authentication (`email_verified == true`), isolate user projects and chat histories (`userId == request.auth.uid`), and enforce immutable ownership/timestamp fields.
