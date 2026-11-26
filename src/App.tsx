@@ -148,10 +148,15 @@ export default function App() {
       });
 
       if (!response.ok || !response.body) {
+        const errBody = await response.json().catch(() => ({} as { error?: string }));
         if (response.status === 401) {
           setRequiresAuthError(true);
+          const authErr = new Error(
+            errBody.error || 'Your session token is invalid or expired. Please sign in again.'
+          ) as Error & { isAuthError?: boolean };
+          authErr.isAuthError = true;
+          throw authErr;
         }
-        const errBody = await response.json().catch(() => ({} as { error?: string }));
         throw new Error(
           errBody.error || `HTTP ${response.status}: Failed to establish live analysis stream.`
         );
@@ -241,9 +246,17 @@ export default function App() {
       }
 
       const streamMsg = getErrorMessage(streamErr, '');
-      if (streamMsg === 'AUTH_REQUIRED') {
+      const isAuthFailure =
+        streamMsg === 'AUTH_REQUIRED' ||
+        Boolean((streamErr as { isAuthError?: boolean } | null)?.isAuthError);
+      if (isAuthFailure) {
         setRequiresAuthError(true);
-        setError('Please sign in with Google to run live feasibility analysis.');
+        setError(
+          streamMsg === 'AUTH_REQUIRED'
+            ? 'Please sign in with Google to run live feasibility analysis.'
+            : streamMsg
+        );
+        setLiveAnnouncement('Authentication error. Please sign in again.');
         setIsAnalyzing(false);
         return;
       }

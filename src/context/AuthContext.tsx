@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { User, onAuthStateChanged } from 'firebase/auth';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { User, onIdTokenChanged } from 'firebase/auth';
 import {
   auth,
   signInWithGoogle,
@@ -29,19 +29,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [savedProjects, setSavedProjects] = useState<SavedProjectRecord[]>([]);
+  const loadedUidRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+    const unsubscribe = onIdTokenChanged(auth, async (currentUser) => {
       setUser(currentUser);
       setLoading(false);
       if (currentUser) {
-        try {
-          const list = await getUserSavedProjects(currentUser.uid);
-          setSavedProjects(list);
-        } catch (err) {
-          console.warn('Failed to load saved projects:', err);
+        if (loadedUidRef.current !== currentUser.uid) {
+          loadedUidRef.current = currentUser.uid;
+          try {
+            const list = await getUserSavedProjects(currentUser.uid);
+            setSavedProjects(list);
+          } catch (err) {
+            console.warn('Failed to load saved projects:', err);
+          }
         }
       } else {
+        loadedUidRef.current = null;
         setSavedProjects([]);
       }
     });
@@ -50,6 +55,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const refreshSavedProjects = async () => {
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
     const current = auth.currentUser;
     if (!current) return;
     try {
@@ -63,6 +71,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signIn = async (): Promise<User> => {
     const u = await signInWithGoogle();
     setUser(u);
+    loadedUidRef.current = u.uid;
     try {
       const list = await getUserSavedProjects(u.uid);
       setSavedProjects(list);
@@ -73,6 +82,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const ensureSignedIn = async (): Promise<User> => {
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
     if (auth.currentUser) {
       return auth.currentUser;
     }

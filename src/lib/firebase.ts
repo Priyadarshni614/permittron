@@ -61,6 +61,7 @@ if (getApps().length === 0) {
   app = getApp();
 }
 
+export const CLIENT_FIREBASE_PROJECT_ID: string = firebaseConfigData.projectId;
 export const auth: Auth = getAuth(app);
 export const db: Firestore = firebaseConfigData.firestoreDatabaseId
   ? getFirestore(app, firebaseConfigData.firestoreDatabaseId)
@@ -139,18 +140,53 @@ function stripUndefinedDeep<T>(value: T): T {
 }
 
 /**
- * Returns the current authenticated user's Firebase ID token, or null if signed out.
+ * Checks whether a JWT is missing a valid `exp` claim or expires within `bufferSeconds`.
+ */
+export function isJwtExpiringSoon(token: string, bufferSeconds = 60): boolean {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return true;
+    const base64Url = parts[1];
+    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    const jsonPayload =
+      typeof atob === 'function'
+        ? atob(padded)
+        : Buffer.from(padded, 'base64').toString('utf8');
+    const payload = JSON.parse(jsonPayload) as { exp?: unknown };
+    if (typeof payload.exp !== 'number') return true;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    return payload.exp - nowSeconds <= bufferSeconds;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Returns a fresh Firebase ID token for the current authenticated user, or null if signed out.
+ * Awaits `authStateReady()` to avoid race conditions during session hydration and forces a
+ * refresh via `getIdToken(true)` if the cached token is missing or expiring within 60 seconds.
  */
 export async function getAuthToken(forceRefresh = false): Promise<string | null> {
+  if (typeof auth.authStateReady === 'function') {
+    await auth.authStateReady();
+  }
   const currentUser = auth.currentUser;
   if (!currentUser) return null;
-  return currentUser.getIdToken(forceRefresh);
+  if (forceRefresh) {
+    return currentUser.getIdToken(true);
+  }
+  const token = await currentUser.getIdToken(false);
+  if (!token || isJwtExpiringSoon(token, 60)) {
+    return currentUser.getIdToken(true);
+  }
+  return token;
 }
 
 /**
  * Performs an authenticated fetch to protected backend endpoints, attaching
- * the current user's Firebase Bearer ID token. Automatically retries once with
- * a refreshed token on 401 if a user is signed in.
+ * a valid Firebase Bearer ID token. Automatically retries once with a forced
+ * `getIdToken(true)` refresh if the server responds with HTTP 401.
  */
 export async function authorizedFetch(
   input: RequestInfo | URL,
@@ -165,7 +201,7 @@ export async function authorizedFetch(
   headers.set('Authorization', `Bearer ${token}`);
 
   const response = await fetch(input, { ...init, headers });
-  if (response.status === 401 && auth.currentUser) {
+  if (response.status === 401) {
     const refreshedToken = await getAuthToken(true);
     if (refreshedToken) {
       headers.set('Authorization', `Bearer ${refreshedToken}`);

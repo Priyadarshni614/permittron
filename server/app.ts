@@ -6,6 +6,7 @@ import { isParallelConfigured } from './services/parallelSearch.js';
 import { apiCorsAndSecurityMiddleware } from './middleware/cors.js';
 import {
   createAuthMiddleware,
+  getFirebaseAuthDiagnostics,
   TokenVerifier,
   verifyFirebaseIdToken,
 } from './middleware/auth.js';
@@ -64,6 +65,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): Express {
       status: 'ok',
       service: 'PERMITTRON API',
       timestamp: new Date().toISOString(),
+      firebase: getFirebaseAuthDiagnostics(),
       integrations: {
         gemini: {
           configured: isGeminiConfigured(),
